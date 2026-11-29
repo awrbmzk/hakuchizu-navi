@@ -147,7 +147,7 @@ function segInfo(q, l) {
 }
 const mPerPx = () => 156543.03 * Math.cos(map.getCenter().lat() * Math.PI / 180) / 2 ** map.getZoom();
 async function roadAt(ll, dir) {       // dir: なぞる向き [東, 北]（m）。あれば向きの合う道を選ぶ
-  const tol = Math.max(6, 10 * mPerPx());
+  const tol = Math.max(8, 14 * mPerPx());
   const roads = await roadsNear(ll, tol * 2); if (!roads) return null;
   let best = null, bs = Infinity;
   for (const ls of roads) for (const l of ls) {
@@ -212,7 +212,7 @@ function setPaint(on) {
 }
 const llOf = e => [e.latLng.lng(), e.latLng.lat()];
 // ---------- ブラシでなぞった線に沿う道を選ぶ ----------
-const BRUSH_PX = 14;                                     // ブラシの半径（画面のピクセル）
+const BRUSH_PX = 20;                                     // ブラシの半径（画面のピクセル）
 // 点から折れ線（なぞった跡）までの距離（m）
 function distToPath(q, path) {
   const k = Math.cos(q[1] * Math.PI / 180) * 111320, kl = 110540; let b = Infinity;
@@ -244,7 +244,12 @@ function roadsAlongPath(roads, path, tolM) {
       const pts = samplesOf(l, Math.max(2, tolM / 3)); tot += pts.length;
       for (const q of pts) if (distToPath(q, path) <= tolM) hit++;
     }
-    if (!(tot && hit / tot >= 0.5)) continue;
+    if (!(tot && hit / tot >= 0.4)) continue;
+    // 一部しかブラシに入っていない道は、そこでなぞり始めた／なぞり終えたときだけ塗る（曲がり角の先に延びる道を塗らない）
+    if (hit / tot < 0.7) {
+      const ends = [path[0], path[path.length - 1]];
+      if (!ends.some(q => ls.some(l => distToPath(q, l) <= tolM * 1.5))) continue;
+    }
     // なぞった向きと60°以上ずれた道（ブラシに収まってしまう短い枝道など）は塗らない
     const l = ls.reduce((a, b) => (b.length > a.length ? b : a)), a0 = l[0], a1 = l[l.length - 1];
     const k = Math.cos(a0[1] * Math.PI / 180) * 111320, kl = 110540, mid = [(a0[0] + a1[0]) / 2, (a0[1] + a1[1]) / 2];

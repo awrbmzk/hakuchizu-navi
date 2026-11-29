@@ -196,7 +196,7 @@ let addTimer = null;
 function addOne(v) { clearTimeout(addTimer); addTimer = setTimeout(refreshOverlay, 120); }
 const painted = () => new Set(svs.map(v => lineKey(v.lines)));
 function nearestPainted(ll) {
-  const tol = Math.max(5, 8 * mPerPx()); let best = null, bd = tol;
+  const tol = Math.max(3, 4 * mPerPx()); let best = null, bd = tol;   // オレンジの線のほぼ真上をクリックしたときだけ消す
   for (const v of svs) for (const l of v.lines) { const d = segInfo(ll, l).d; if (d < bd) { bd = d; best = v; } }
   return best;
 }

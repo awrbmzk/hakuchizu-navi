@@ -44,6 +44,7 @@
 
     <h2>表示</h2>
     <div class="row"><label><input type="checkbox" id="oRoads" checked> 白地図の道路・市町村界を重ねる</label></div>
+    <div class="row"><label><input type="checkbox" id="oDash" checked> 破線の道（トンネル・徒歩道など）</label></div>
     <div class="row"><label><input type="checkbox" id="oSv" checked> ストリートビューの青線</label></div>
     <div class="row" style="flex-wrap:nowrap">Googleマップの濃さ <input id="oFade" type="range" min="0" max="100" value="35" style="flex:1"> <span id="oFadeV" class="note"></span></div>
 
@@ -119,7 +120,7 @@ function getTile(x, y) {
     for (let i = 0; i < L.length; i++) {
       const f = L.feature(i); if (Number(f.properties.ftCode) < 2700) continue;      // 道路縁（ふちの線）は除く
       const g = f.toGeoJSON(x, y, TZ).geometry;
-      out.push(g.type === 'MultiLineString' ? g.coordinates : [g.coordinates]);
+      const ls = g.type === 'MultiLineString' ? g.coordinates : [g.coordinates]; ls.ftCode = Number(f.properties.ftCode); out.push(ls);
     }
     return out;
   })().catch(() => []);
@@ -133,7 +134,8 @@ async function roadsInBox(w, s, e, n) {
   const x0 = Math.floor(lon2t(w, TZ)), x1 = Math.floor(lon2t(e, TZ)), y0 = Math.floor(lat2t(n, TZ)), y1 = Math.floor(lat2t(s, TZ));
   if ((x1 - x0 + 1) * (y1 - y0 + 1) > 100) return null;               // 広すぎ
   const ps = []; for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) ps.push(getTile(x, y));
-  return (await Promise.all(ps)).flat();
+  const all = (await Promise.all(ps)).flat();
+  return $('oDash').checked ? all : all.filter(ls => !(ls.ftCode === 2704 || (ls.ftCode >= 2711 && ls.ftCode < 2800)));   // 破線の道を消しているときは塗らない
 }
 // 点から線までの距離（m）と、いちばん近い区間の向き
 function segInfo(q, l) {
@@ -171,7 +173,7 @@ function makeRoadLayer() {
     visible: $('oRoads').checked, pickable: false, lineWidthUnits: 'pixels', lineCapRounded: true, lineJointRounded: true,
     getLineColor: f => { const c = Number(f.properties.ftCode);
       if (c === 1211 || c === 1212) return [0, 0, 0, 230];               // 都県界・市町村界
-      if (c === 2704 || (c >= 2711 && c < 2800)) return [20, 20, 20, 255]; // 破線の道は濃く
+      if (c === 2704 || (c >= 2711 && c < 2800)) return $('oDash').checked ? [20, 20, 20, 255] : [0, 0, 0, 0]; // 破線の道は濃く（オフなら描かない）
       if (c >= 2700 && c < 2800) return [40, 40, 40, 235];               // 道路中心線
       return [0, 0, 0, 0]; },                                            // 道路縁などは描かない
     getLineWidth: f => { const c = Number(f.properties.ftCode), w = Number(f.properties.rnkWidth);
@@ -187,7 +189,7 @@ function makeRoadLayer() {
       if (c >= 2711 && c < 2800) return [2.5, 1.8];
       if (c === 1211 || c === 1212) return [6, 2];
       return [0, 0]; },
-    updateTriggers: { getLineColor: 1 }
+    updateTriggers: { getLineColor: $('oDash').checked ? 1 : 2 }
   });
 }
 function svLayer() {
@@ -510,6 +512,8 @@ function applyFade() {
 $('oFade').oninput = applyFade;
 $('oSv').onchange = () => { if (svCov) svCov.setMap($('oSv').checked ? map : null); };
 $('oRoads').onchange = () => { roadLayer = makeRoadLayer(); refreshOverlay(); };
+$('oDash').onchange = () => { try { localStorage.setItem('sv_editor_dash', $('oDash').checked ? '1' : '0'); } catch (e) {} roadLayer = makeRoadLayer(); refreshOverlay(); };
+try { const v = localStorage.getItem('sv_editor_dash'); if (v !== null) $('oDash').checked = v === '1'; } catch (e) {}
 window.__svInit = () => {
   $('nokey').style.display = 'none';
   const v = startView();

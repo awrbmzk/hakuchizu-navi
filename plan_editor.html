@@ -108,7 +108,7 @@
 
     <details>
       <summary>表示</summary>
-      <div class="row"><label><input type="checkbox" id="lBldg"> 建物</label><label><input type="checkbox" id="lWater"> 川・水域</label><label><input type="checkbox" id="lRail" checked> 鉄道</label></div>
+      <div class="row"><label><input type="checkbox" id="lBldg"> 建物</label><label><input type="checkbox" id="lWater"> 川・水域</label><label><input type="checkbox" id="lRail" checked> 鉄道</label><label><input type="checkbox" id="lDash" checked> 破線の道（トンネル・徒歩道など）</label></div>
     </details>
     <p class="note">出典：国土地理院ベクトルタイル。道路に沿った線は OpenStreetMap のデータを使う OSRM で計算しています。</p>
   </div>
@@ -181,7 +181,10 @@ map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-ri
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 // ---------- 表示 ----------
-const LAYERS = { lBldg: ['bldg'], lWater: ['water', 'river'], lRail: ['rail', 'rail-dash'] };
+const LAYERS = { lBldg: ['bldg'], lWater: ['water', 'river'], lRail: ['rail', 'rail-dash'], lDash: ['road-tunnel', 'road-minor'] };
+// 表示のオン・オフを記憶
+try { const lp = JSON.parse(localStorage.getItem('plan_editor_layers') || '{}'); Object.keys(LAYERS).forEach(k => { if (k in lp) $(k).checked = lp[k]; }); } catch (e) {}
+Object.keys(LAYERS).forEach(k => $(k).addEventListener('change', () => { try { const o = {}; Object.keys(LAYERS).forEach(x => o[x] = $(x).checked); localStorage.setItem('plan_editor_layers', JSON.stringify(o)); } catch (e) {} }));
 function applyLayers() { for (const [k, ids] of Object.entries(LAYERS)) ids.forEach(id => map.setLayoutProperty(id, 'visibility', $(k).checked ? 'visible' : 'none')); }
 Object.keys(LAYERS).forEach(k => $(k).addEventListener('change', applyLayers));
 

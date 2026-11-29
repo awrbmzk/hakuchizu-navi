@@ -206,7 +206,7 @@ function nearestPainted(ll) {
 let tracing = false, stroke = [], lastLL = null, rect = null, rectStart = null, busy = false;
 function setPaint(on) {
   paintMode = on; $('bPaint').classList.toggle('on', on); $('bPaint').textContent = on ? '道を塗る：オン' : '道を塗る：オフ';
-  map.setOptions({ draggableCursor: on ? 'crosshair' : null, disableDoubleClickZoom: on });
+  map.setOptions({ draggableCursor: on ? 'crosshair' : null, gestureHandling: 'greedy', scrollwheel: true });
   $('hint').textContent = { trace: 'ドラッグでなぞった道を塗る', rect: 'ドラッグで四角く囲んだ道を塗る', erase: 'ドラッグで四角く囲んだ塗った道を消す' }[ptool()] + '／オレンジをクリックで消す／ホイール押し込みで移動';
   $('hint').style.display = on ? 'block' : 'none';
 }
@@ -293,6 +293,7 @@ function initPaintHandlers() {
   box.addEventListener('auxclick', (ev) => { if (ev.button === 1) ev.preventDefault(); });
   // 塗るモード中にGoogleマップ自身のクリック（場所の情報など）が出ないように
   box.addEventListener('click', (ev) => { if (paintMode) { ev.stopPropagation(); } }, true);
+  box.addEventListener('dblclick', (ev) => { if (paintMode) { ev.stopPropagation(); ev.preventDefault(); } }, true);   // 塗るモードではダブルクリックで拡大しない
 }
 $('bPaint').onclick = () => { if (map) setPaint(!paintMode); };
 document.querySelectorAll('input[name=ptool]').forEach(r => r.onchange = () => { if (map) setPaint(true); });

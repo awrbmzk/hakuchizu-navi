@@ -166,7 +166,7 @@ let overlay = null, roadLayer = null;
 function makeRoadLayer() {
   return new deck.MVTLayer({
     id: 'gsi-roads', data: 'https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/{z}/{x}/{y}.pbf',
-    minZoom: 4, maxZoom: 15, loadOptions: { mvt: { layers: ['road', 'boundary'] } },   // ズーム15のデータ（道路中心線は全部入り・道路縁なし）で軽く描く
+    minZoom: 13, maxZoom: 15, loadOptions: { mvt: { layers: ['road', 'boundary'] } },   // ズーム15のデータ（道路中心線は全部入り・道路縁なし）で軽く描く
     refinementStrategy: 'no-overlap', maxRequests: 8,
     visible: $('oRoads').checked, pickable: false, lineWidthUnits: 'pixels', lineCapRounded: true, lineJointRounded: true,
     getLineColor: f => { const c = Number(f.properties.ftCode);
@@ -217,7 +217,13 @@ function initPaintHandlers() {
   const box = $('map');
   const toLatLng = (ev) => { const r = box.getBoundingClientRect(), pr = ov.getProjection(); if (!pr) return null;
     return pr.fromContainerPixelToLatLng(new google.maps.Point(ev.clientX - r.left, ev.clientY - r.top)); };
-  let down = null, mid = null;
+  let down = null, mid = null, panDx = 0, panDy = 0, panRaf = 0;
+  const doPan = () => {
+    panRaf = 0; const pr = ov.getProjection(); if (!pr || (!panDx && !panDy)) return;
+    const c = pr.fromLatLngToContainerPixel(map.getCenter());
+    const nc = pr.fromContainerPixelToLatLng(new google.maps.Point(c.x + panDx, c.y + panDy));
+    panDx = 0; panDy = 0; map.moveCamera({ center: nc });
+  };
   // Googleマップはポインターイベントでドラッグを始めるので、塗るモードの左ボタンとホイール押し込みは先に止める
   // （preventDefault はしない：すると後の mousedown/mousemove が来なくなる）
   box.addEventListener('pointerdown', (ev) => { if ((paintMode && ev.button === 0) || ev.button === 1) ev.stopPropagation(); }, true);
@@ -232,7 +238,12 @@ function initPaintHandlers() {
     else { rectStart = ll; }
   }, true);
   window.addEventListener('mousemove', async (ev) => {
-    if (mid) { if (!(ev.buttons & 4)) { mid = null; return; } map.panBy(mid.x - ev.clientX, mid.y - ev.clientY); mid = { x: ev.clientX, y: ev.clientY }; return; }
+    if (mid) {
+      if (!(ev.buttons & 4)) { mid = null; return; }
+      panDx += mid.x - ev.clientX; panDy += mid.y - ev.clientY; mid = { x: ev.clientX, y: ev.clientY };
+      if (!panRaf) panRaf = requestAnimationFrame(doPan);                // 1コマに1回だけ、アニメーションなしで動かす
+      return;
+    }
     if (!down) return;
     if (!down.moved && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) < 4) return;
     down.moved = true;

@@ -171,17 +171,20 @@ function makeRoadLayer() {
     visible: $('oRoads').checked, pickable: false, lineWidthUnits: 'pixels', lineCapRounded: true, lineJointRounded: true,
     getLineColor: f => { const c = Number(f.properties.ftCode);
       if (c === 1211 || c === 1212) return [0, 0, 0, 230];               // 都県界・市町村界
+      if (c === 2704 || (c >= 2711 && c < 2800)) return [20, 20, 20, 255]; // 破線の道は濃く
       if (c >= 2700 && c < 2800) return [40, 40, 40, 235];               // 道路中心線
       return [0, 0, 0, 0]; },                                            // 道路縁などは描かない
     getLineWidth: f => { const c = Number(f.properties.ftCode), w = Number(f.properties.rnkWidth);
       if (c === 1211 || c === 1212) return 3.5;
+      if (c === 2704) return 2.6;                                      // トンネル（破線）
+      if (c >= 2711 && c < 2800) return 2.2;                           // 庭園路・徒歩道・石段（破線）
       if (c >= 2700 && c < 2800) return w >= 4 ? 3 : w === 3 ? 2.5 : w === 2 ? 2 : 1.4;
       return 0; },
     // トンネル・庭園路・徒歩道・石段は元の地図と同じく破線
     extensions: [new deck.PathStyleExtension({ dash: true })], dashJustified: true,
     getDashArray: f => { const c = Number(f.properties.ftCode);
-      if (c === 2704) return [3, 2];
-      if (c >= 2711 && c < 2800) return [2, 1.5];
+      if (c === 2704) return [3, 1.5];
+      if (c >= 2711 && c < 2800) return [2.5, 1.8];
       if (c === 1211 || c === 1212) return [6, 2];
       return [0, 0]; },
     updateTriggers: { getLineColor: 1 }

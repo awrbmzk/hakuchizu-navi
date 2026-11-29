@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ストリートビューを見ながら塗る</title>
+<script src="https://unpkg.com/deck.gl@9.1.15/dist.min.js"></script>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; font-family: "Yu Gothic", "Meiryo", "Hiragino Sans", sans-serif; color: #222; }
@@ -38,7 +39,13 @@
 <div id="wrap">
   <div id="side">
     <h1>ストリートビューを見ながら塗る</h1>
-    <div class="note legend"><span style="background:#4a8ef0"></span>Googleのストリートビューがある道　<span style="background:#e66100"></span>あなたが塗った道</div>
+    <div class="note">薄くしたGoogleマップの上に、白地図と同じ道路・市町村界を重ねて表示しています。</div>
+    <div class="note legend"><span style="background:#282828"></span>白地図の道路　<span style="background:#4a8ef0"></span>ストリートビューがある道　<span style="background:#e66100"></span>塗った道</div>
+
+    <h2>表示</h2>
+    <div class="row"><label><input type="checkbox" id="oRoads" checked> 白地図の道路・市町村界を重ねる</label></div>
+    <div class="row"><label><input type="checkbox" id="oSv" checked> ストリートビューの青線</label></div>
+    <div class="row" style="flex-wrap:nowrap">Googleマップの濃さ <input id="oFade" type="range" min="0" max="100" value="35" style="flex:1"> <span id="oFadeV" class="note"></span></div>
 
     <h2>塗る</h2>
     <div class="row"><button id="bPaint">道を塗る：オフ</button><button id="bUndo">1つ戻す</button></div>
@@ -154,16 +161,39 @@ async function roadAt(ll, dir) {       // dir: なぞる向き [東, 北]（m）
 }
 
 // ---------- 塗った道の表示 ----------
+// ---------- deck.gl で Googleマップの上に線を描く（白地図の道路・市町村界・塗った道） ----------
+let overlay = null, roadLayer = null;
+function makeRoadLayer() {
+  return new deck.MVTLayer({
+    id: 'gsi-roads', data: 'https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/{z}/{x}/{y}.pbf',
+    minZoom: 4, maxZoom: 16, binary: false, loadOptions: { mvt: { layers: ['road', 'boundary'] } },
+    visible: $('oRoads').checked, pickable: false, lineWidthUnits: 'pixels', lineCapRounded: true, lineJointRounded: true,
+    getLineColor: f => { const c = Number(f.properties.ftCode);
+      if (c === 1211 || c === 1212) return [0, 0, 0, 230];               // 都県界・市町村界
+      if (c >= 2700 && c < 2800) return [40, 40, 40, 235];               // 道路中心線
+      return [0, 0, 0, 0]; },                                            // 道路縁などは描かない
+    getLineWidth: f => { const c = Number(f.properties.ftCode), w = Number(f.properties.rnkWidth);
+      if (c === 1211 || c === 1212) return 3.5;
+      if (c >= 2700 && c < 2800) return w >= 4 ? 3 : w === 3 ? 2.5 : w === 2 ? 2 : 1.4;
+      return 0; },
+    updateTriggers: { getLineColor: 1 }
+  });
+}
+function svLayer() {
+  return new deck.GeoJsonLayer({ id: 'painted', data: { type: 'FeatureCollection', features: svs.map(v => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } })) },
+    stroked: true, filled: false, lineWidthUnits: 'pixels', getLineWidth: 6, getLineColor: [230, 97, 0, 215], lineCapRounded: true, lineJointRounded: true, pickable: false });
+}
+function refreshOverlay() { if (!overlay) return; if (!roadLayer) roadLayer = makeRoadLayer(); overlay.setProps({ layers: [roadLayer, svLayer()] }); }
 function drawSv() {
   if (!map) return;
-  map.data.forEach(f => map.data.remove(f));
-  map.data.addGeoJson({ type: 'FeatureCollection', features: svs.map(v => ({ type: 'Feature', id: v.id, properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } })) });
+  refreshOverlay();
   let m = 0; svs.forEach(v => v.lines.forEach(l => { m += lineKm(l) * 1000; }));
   $('svInfo').textContent = `塗った道：${svs.length} 区間・約 ${(m / 1000).toFixed(1)} km`;
   $('bSave').textContent = dirty ? 'GitHubに保存（未保存あり）' : 'GitHubに保存';
   try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ dirty, svs, other: otherFeatures })); } catch (e) {}
 }
-function addOne(v) { map.data.addGeoJson({ type: 'Feature', id: v.id, properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } }); }
+let addTimer = null;
+function addOne(v) { clearTimeout(addTimer); addTimer = setTimeout(refreshOverlay, 120); }
 const painted = () => new Set(svs.map(v => lineKey(v.lines)));
 function nearestPainted(ll) {
   const tol = Math.max(5, 8 * mPerPx()); let best = null, bd = tol;
@@ -339,13 +369,32 @@ function startView() {
   const m = location.hash.slice(1).split(',').map(Number);
   return m.length === 3 && m.every(isFinite) ? { center: { lat: m[0], lng: m[1] }, zoom: Math.round(m[2]) } : { center: { lat: 36.412, lng: 139.342 }, zoom: 15 };
 }
+// Googleマップを薄く（グレー・明るく）する
+let svCov = null;
+const FADE_KEY = 'sv_editor_fade';
+try { const f = localStorage.getItem(FADE_KEY); if (f !== null) $('oFade').value = f; } catch (e) {}
+function applyFade() {
+  const v = Number($('oFade').value); $('oFadeV').textContent = v + '%';
+  try { localStorage.setItem(FADE_KEY, String(v)); } catch (e) {}
+  if (!map) return;
+  const light = Math.round(90 - v * 0.9);                                  // 0% → ほぼ白、100% → 元の濃さ
+  map.setOptions({ styles: v >= 100 ? null : [
+    { stylers: [{ saturation: -100 }, { lightness: light }] },
+    { elementType: 'labels.icon', stylers: [{ visibility: v < 30 ? 'off' : 'on' }] },
+    { featureType: 'poi', stylers: [{ visibility: 'off' }] }
+  ] });
+}
+$('oFade').oninput = applyFade;
+$('oSv').onchange = () => { if (svCov) svCov.setMap($('oSv').checked ? map : null); };
+$('oRoads').onchange = () => { roadLayer = makeRoadLayer(); refreshOverlay(); };
 window.__svInit = () => {
   $('nokey').style.display = 'none';
   const v = startView();
   map = new google.maps.Map($('map'), { center: v.center, zoom: v.zoom, mapTypeId: 'roadmap', gestureHandling: 'greedy', clickableIcons: false,
     streetViewControl: true, fullscreenControl: false, mapTypeControl: true });
-  new google.maps.StreetViewCoverageLayer().setMap(map);
-  map.data.setStyle({ strokeColor: '#e66100', strokeWeight: 5, strokeOpacity: 0.85, clickable: false });
+  svCov = new google.maps.StreetViewCoverageLayer(); svCov.setMap($('oSv').checked ? map : null);
+  applyFade();
+  overlay = new deck.GoogleMapsOverlay({ layers: [] }); overlay.setMap(map); refreshOverlay();
   initPaintHandlers();
   let draft = null; try { draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) {}
   if (draft && draft.dirty) { svs = draft.svs || []; otherFeatures = draft.other || []; dirty = true; drawSv(); status('前回保存していなかった変更を復元しました。'); }

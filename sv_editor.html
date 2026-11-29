@@ -44,7 +44,7 @@
 
     <h2>表示</h2>
     <div class="row"><label><input type="checkbox" id="oRoads" checked> 白地図の道路・市町村界を重ねる</label></div>
-    <div class="row"><label><input type="checkbox" id="oDash" checked> 破線の道（トンネル・徒歩道など）</label></div>
+    <div class="row"><label><input type="checkbox" id="oDash" checked> 破線の道（徒歩道・庭園路・石段）</label></div>
     <div class="row"><label><input type="checkbox" id="oSv" checked> ストリートビューの青線</label></div>
     <div class="row" style="flex-wrap:nowrap">Googleマップの濃さ <input id="oFade" type="range" min="0" max="100" value="35" style="flex:1"> <span id="oFadeV" class="note"></span></div>
 
@@ -135,7 +135,7 @@ async function roadsInBox(w, s, e, n) {
   if ((x1 - x0 + 1) * (y1 - y0 + 1) > 100) return null;               // 広すぎ
   const ps = []; for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) ps.push(getTile(x, y));
   const all = (await Promise.all(ps)).flat();
-  return $('oDash').checked ? all : all.filter(ls => !(ls.ftCode === 2704 || (ls.ftCode >= 2711 && ls.ftCode < 2800)));   // 破線の道を消しているときは塗らない
+  return $('oDash').checked ? all : all.filter(ls => !(ls.ftCode >= 2711 && ls.ftCode < 2800));   // 徒歩道などを消しているときは塗らない（トンネルは常に塗れる）
 }
 // 点から線までの距離（m）と、いちばん近い区間の向き
 function segInfo(q, l) {
@@ -173,7 +173,8 @@ function makeRoadLayer() {
     visible: $('oRoads').checked, pickable: false, lineWidthUnits: 'pixels', lineCapRounded: true, lineJointRounded: true,
     getLineColor: f => { const c = Number(f.properties.ftCode);
       if (c === 1211 || c === 1212) return [0, 0, 0, 230];               // 都県界・市町村界
-      if (c === 2704 || (c >= 2711 && c < 2800)) return $('oDash').checked ? [20, 20, 20, 255] : [0, 0, 0, 0]; // 破線の道は濃く（オフなら描かない）
+      if (c === 2704) return [20, 20, 20, 255];                           // トンネル（常に表示）
+      if (c >= 2711 && c < 2800) return $('oDash').checked ? [20, 20, 20, 255] : [0, 0, 0, 0]; // 徒歩道など（オフなら描かない）
       if (c >= 2700 && c < 2800) return [40, 40, 40, 235];               // 道路中心線
       return [0, 0, 0, 0]; },                                            // 道路縁などは描かない
     getLineWidth: f => { const c = Number(f.properties.ftCode), w = Number(f.properties.rnkWidth);

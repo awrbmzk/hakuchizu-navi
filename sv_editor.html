@@ -51,10 +51,10 @@
     <div class="row"><button id="bPaint">道を塗る：オフ</button><button id="bUndo">1つ戻す</button></div>
     <div class="row">
       <label><input type="radio" name="ptool" value="trace" checked> なぞる</label>
-      <label><input type="radio" name="ptool" value="rect"> 四角で塗る</label>
-      <label><input type="radio" name="ptool" value="erase"> 四角で消す</label>
+      <label><input type="radio" name="ptool" value="rect"> 囲んで塗る</label>
+      <label><input type="radio" name="ptool" value="erase"> 囲んで消す</label>
     </div>
-    <div class="note">道の上を太いブラシで<b>なぞって離す</b>と、なぞった道がまとめてオレンジで塗られます（横道は塗られません）。四角で囲んでも塗れます。オレンジの道をクリックすると消えます。塗るモード中の地図の移動は<b>ホイールを押し込んだままドラッグ</b>。ズーム16以上で使ってください。</div>
+    <div class="note">道の上を太いブラシで<b>なぞって離す</b>と、なぞった道がまとめてオレンジで塗られます（横道は塗られません）。自由に囲んでまとめて塗ることもできます。オレンジの道をクリックすると消えます。塗るモード中の地図の移動は<b>ホイールを押し込んだままドラッグ</b>。ズーム16以上で使ってください。</div>
     <div class="row"><span id="svInfo" class="note"></span></div>
 
     <h2>保存</h2>
@@ -207,7 +207,7 @@ let tracing = false, stroke = [], lastLL = null, rect = null, rectStart = null, 
 function setPaint(on) {
   paintMode = on; $('bPaint').classList.toggle('on', on); $('bPaint').textContent = on ? '道を塗る：オン' : '道を塗る：オフ';
   map.setOptions({ draggableCursor: on ? 'crosshair' : null, gestureHandling: 'greedy', scrollwheel: true });
-  $('hint').textContent = { trace: 'ドラッグでなぞった道を塗る', rect: 'ドラッグで四角く囲んだ道を塗る', erase: 'ドラッグで四角く囲んだ塗った道を消す' }[ptool()] + '／オレンジをクリックで消す／ホイール押し込みで移動';
+  $('hint').textContent = { trace: 'ドラッグでなぞった道を塗る', rect: 'ドラッグで自由に囲んだ中の道を塗る', erase: 'ドラッグで自由に囲んだ中の塗った道を消す' }[ptool()] + '／オレンジをクリックで消す／ホイール押し込みで移動';
   $('hint').style.display = on ? 'block' : 'none';
 }
 const llOf = e => [e.latLng.lng(), e.latLng.lat()];
@@ -262,6 +262,12 @@ function roadsAlongPath(roads, path, tolM) {
   }
   return out;
 }
+// 囲み（自由線）の中か
+function inPoly(q, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];
+  if (((yi > q[1]) != (yj > q[1])) && (q[0] < (xj - xi) * (q[1] - yi) / (yj - yi) + xi)) c = !c; } return c; }
+// 区間の長さの半分以上が囲みの中にあるか
+function mostlyInside(ls, poly, stepM) { let tot = 0, hit = 0; for (const l of ls) for (const q of samplesOf(l, stepM)) { tot++; if (inPoly(q, poly)) hit++; } return tot && hit / tot >= 0.5; }
+let lasso = null, lassoPath = [];
 let brush = null, strokePath = [];
 function initPaintHandlers() {
   // 画面上の位置 → 緯度経度（OverlayView の投影を使う）
@@ -290,7 +296,7 @@ function initPaintHandlers() {
       tracing = true; strokePath = [[ll.lng(), ll.lat()]];
       brush = new google.maps.Polyline({ map, path: [ll], clickable: false, strokeColor: '#e66100', strokeOpacity: 0.3, strokeWeight: BRUSH_PX * 2 });
     }
-    else { rectStart = ll; }
+    else { rectStart = ll; lassoPath = [[ll.lng(), ll.lat()]]; }
   }, true);
   window.addEventListener('mousemove', async (ev) => {
     if (mid) {
@@ -304,11 +310,12 @@ function initPaintHandlers() {
     down.moved = true;
     const e = toLatLng(ev); if (!e) return;
     if (rectStart) {
-      const b = new google.maps.LatLngBounds({ lat: Math.min(rectStart.lat(), e.lat()), lng: Math.min(rectStart.lng(), e.lng()) },
-                                             { lat: Math.max(rectStart.lat(), e.lat()), lng: Math.max(rectStart.lng(), e.lng()) });
-      if (!rect) rect = new google.maps.Rectangle({ map, bounds: b, clickable: false, strokeWeight: 2, fillOpacity: 0.12,
-        strokeColor: ptool() === 'erase' ? '#c01c28' : '#e66100', fillColor: ptool() === 'erase' ? '#c01c28' : '#e66100' });
-      else rect.setBounds(b);
+      const lst = lassoPath[lassoPath.length - 1];
+      if (dist(lst, [e.lng(), e.lat()]) < 3 * mPerPx()) return;
+      lassoPath.push([e.lng(), e.lat()]);
+      const col = ptool() === 'erase' ? '#c01c28' : '#e66100';
+      if (!lasso) lasso = new google.maps.Polygon({ map, paths: lassoPath.map(c => ({ lat: c[1], lng: c[0] })), clickable: false, strokeWeight: 2, strokeColor: col, fillColor: col, fillOpacity: 0.12 });
+      else lasso.getPath().push(e);
       return;
     }
     if (!tracing) return;
@@ -331,21 +338,24 @@ function initPaintHandlers() {
       return;
     }
     if (rectStart) {
-      rectStart = null; if (!rect) return;
-      const b = rect.getBounds(); rect.setMap(null); rect = null;
-      const sw = b.getSouthWest(), ne = b.getNorthEast();
-      const inBox = c => c[0] >= sw.lng() && c[0] <= ne.lng() && c[1] >= sw.lat() && c[1] <= ne.lat();
+      rectStart = null; const poly = lassoPath; lassoPath = [];
+      if (lasso) { lasso.setMap(null); lasso = null; }
+      if (poly.length < 3) return;
+      let w = Infinity, so = Infinity, ea = -Infinity, no = -Infinity;
+      poly.forEach(c => { w = Math.min(w, c[0]); ea = Math.max(ea, c[0]); so = Math.min(so, c[1]); no = Math.max(no, c[1]); });
+      const stepM = Math.max(2, 4 * mPerPx());
       if (ptool() === 'erase') {
-        const removed = svs.filter(v => v.lines.some(l => l.some(inBox))); if (!removed.length) return;
+        const removed = svs.filter(v => v.lines.some(l => l.some(c => c[0] >= w && c[0] <= ea && c[1] >= so && c[1] <= no)) && mostlyInside(v.lines, poly, stepM));
+        if (!removed.length) return;
         const ids = new Set(removed.map(v => v.id)); svs = svs.filter(v => !ids.has(v.id));
         paintStack.push({ op: 'delMany', vs: removed }); dirty = true; drawSv(); status(`${removed.length} 区間を消しました。`); return;
       }
       if (map.getZoom() < 15) { status('もう少し拡大してから（ズーム16くらい）囲んでください。', 'err'); return; }
       status('道路を読み込み中…');
-      const roads = await roadsInBox(sw.lng(), sw.lat(), ne.lng(), ne.lat());
+      const roads = await roadsInBox(w, so, ea, no);
       if (!roads) { status('範囲が広すぎます。もう少し小さく囲んでください。', 'err'); return; }
       const have = painted(), added = [];
-      for (const ls of roads) { if (!ls.some(l => l.some(inBox))) continue; const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
+      for (const ls of roads) { if (!mostlyInside(ls, poly, stepM)) continue; const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
         const v = { id: uid(), lines: ls.map(l => l.slice()) }; svs.push(v); added.push(v); }
       if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; drawSv(); }
       status(`${added.length} 区間を塗りました。`); return;

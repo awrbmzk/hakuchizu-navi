@@ -66,10 +66,10 @@
     <div class="row"><button id="bPaint">道を塗る：オフ</button><button id="bPaintUndo">1つ戻す</button></div>
     <div class="row" id="ptools">
       <label><input type="radio" name="ptool" value="trace" checked> なぞる</label>
-      <label><input type="radio" name="ptool" value="rect"> 四角で塗る</label>
-      <label><input type="radio" name="ptool" value="erase"> 四角で消す</label>
+      <label><input type="radio" name="ptool" value="rect"> 囲んで塗る</label>
+      <label><input type="radio" name="ptool" value="erase"> 囲んで消す</label>
     </div>
-    <div class="note">オンにして白地図の道をクリック、または太いブラシで<b>なぞって離す</b>と、なぞった道がまとめて<b style="color:#2a7de1">青</b>く塗られます（青い道をクリックで消えます）。塗るモード中に地図を動かすときは<b>ホイールを押し込んだままドラッグ</b>（またはスペースキー＋ドラッグ）。ズーム15くらいで使ってください。長い道は下の「＋ 新しい道を描く」で種類を「ストリートビューあり」にしてなぞると早いです。</div>
+    <div class="note">オンにして白地図の道をクリック、または太いブラシで<b>なぞって離す</b>と、なぞった道がまとめて<b style="color:#2a7de1">青</b>く塗られます（青い道をクリックで消えます）。塗るモード中に地図を動かすときは<b>ホイールを押し込んだままドラッグ</b>（またはスペースキー＋ドラッグ）。ズーム15くらいで使ってください。長い道は「囲んで塗る」でまとめて塗るか、下の「＋ 新しい道を描く」で種類を「ストリートビューあり」にしてなぞると早いです。</div>
     <div class="row"><span id="svInfo" class="note"></span><button class="warn" id="bSvClear" style="padding:3px 8px;font-size:12px">塗った道を全部消す</button></div>
 
     <h2>走りたい道</h2>
@@ -147,7 +147,8 @@ const map = new maplibregl.Map({ container: 'map', center: [139.342, 36.412], zo
       plans: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       sv: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       edit: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
-      brush: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
+      brush: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+      lasso: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#fff' } },
@@ -166,6 +167,8 @@ const map = new maplibregl.Map({ container: 'map', center: [139.342, 36.412], zo
       { id: 'sv', type: 'line', source: 'sv', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2a7de1', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 16, 7], 'line-opacity': 0.75 } },
       { id: 'plans-case', type: 'line', source: 'plans', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['case', ['get', 'sel'], 12, 9] } },
       { id: 'plans', type: 'line', source: 'plans', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'sel'], 8, 6], 'line-opacity': 0.85 } },
+      { id: 'lasso-fill', type: 'fill', source: 'lasso', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.12 } },
+      { id: 'lasso-line', type: 'line', source: 'lasso', paint: { 'line-color': ['get', 'col'], 'line-width': 2, 'line-dasharray': [2, 1] } },
       { id: 'brush', type: 'line', source: 'brush', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2a7de1', 'line-width': 40, 'line-opacity': 0.25 } },
       { id: 'edit-line', type: 'line', source: 'edit', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 7, 'line-opacity': 0.9 } }
     ] } });
@@ -291,7 +294,7 @@ $('bNew').onclick = () => { setPaint(false); startEdit(null); };
 function setPaint(on) {
   paintMode = on; $('bPaint').classList.toggle('on', on); $('bPaint').textContent = on ? '道を塗る：オン' : '道を塗る：オフ';
   map.getCanvas().style.cursor = on ? 'pointer' : (editing ? 'crosshair' : '');
-  $('hint').textContent = { trace: 'ドラッグでなぞった道を青く塗る', rect: 'ドラッグで四角く囲んだ道をまとめて塗る', erase: 'ドラッグで四角く囲んだ青い道をまとめて消す' }[ptool()] + '／青い道をクリックで消す／ホイール押し込み＋ドラッグで地図を移動'; $('hint').style.display = on ? 'block' : 'none';
+  $('hint').textContent = { trace: 'ドラッグでなぞった道を青く塗る', rect: 'ドラッグで自由に囲んだ中の道をまとめて塗る', erase: 'ドラッグで自由に囲んだ中の青い道をまとめて消す' }[ptool()] + '／青い道をクリックで消す／ホイール押し込み＋ドラッグで地図を移動'; $('hint').style.display = on ? 'block' : 'none';
   updatePan();
 }
 document.querySelectorAll('input[name=ptool]').forEach(r => r.onchange = () => { if (!paintMode && !editing) setPaint(true); else if (paintMode) setPaint(true); });
@@ -398,17 +401,24 @@ const setBrush = (path) => map.getSource('brush').setData({ type: 'FeatureCollec
 let painting = false, stroke = [], strokeStart = null, spaceDown = false, lastPt = null;
 function updatePan() { if (paintMode && !spaceDown) map.dragPan.disable(); else map.dragPan.enable(); }
 const ptool = () => document.querySelector('input[name=ptool]:checked').value;
-let rectStart = null;
-function showRect(a, b) {
-  const r = $('rect'); r.className = ptool() === 'erase' ? 'erase' : '';
-  Object.assign(r.style, { display: 'block', left: Math.min(a.x, b.x) + 'px', top: Math.min(a.y, b.y) + 'px', width: Math.abs(a.x - b.x) + 'px', height: Math.abs(a.y - b.y) + 'px' });
+let rectStart = null, lassoPath = [];
+function inPoly(q, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];
+  if (((yi > q[1]) != (yj > q[1])) && (q[0] < (xj - xi) * (q[1] - yi) / (yj - yi) + xi)) c = !c; } return c; }
+function mostlyInside(ls, poly, stepM) { let tot = 0, hit = 0; for (const l of ls) for (const q of samplesOf(l, stepM)) { tot++; if (inPoly(q, poly)) hit++; } return tot && hit / tot >= 0.5; }
+function showLasso() {
+  const col = ptool() === 'erase' ? '#c01c28' : '#2a7de1';
+  map.getSource('lasso').setData({ type: 'FeatureCollection', features: lassoPath.length > 2 ? [{ type: 'Feature', properties: { col },
+    geometry: { type: 'Polygon', coordinates: [lassoPath.concat([lassoPath[0]])] } }] : [] });
 }
-function applyRect(a, b) {
-  const box = [[Math.min(a.x, b.x), Math.min(a.y, b.y)], [Math.max(a.x, b.x), Math.max(a.y, b.y)]];
+function applyLasso(poly) {
+  const pts = poly.map(c => map.project(c)), xs = pts.map(q => q.x), ys = pts.map(q => q.y);
+  const box = [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]];
+  const mpp = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / (512 * 2 ** map.getZoom()), stepM = Math.max(2, 4 * mpp);
   if (ptool() === 'erase') {
     const ids = new Set(map.queryRenderedFeatures(box, { layers: ['sv'] }).map(f => f.properties.id));
-    if (!ids.size) return;
-    const removed = svs.filter(v => ids.has(v.id)); svs = svs.filter(v => !ids.has(v.id));
+    const removed = svs.filter(v => ids.has(v.id) && mostlyInside(v.lines, poly, stepM));
+    if (!removed.length) return;
+    const rm = new Set(removed.map(v => v.id)); svs = svs.filter(v => !rm.has(v.id));
     paintStack.push({ op: 'delMany', vs: removed }); dirty = true; renderList(); status(`${removed.length} 区間を消しました。`);
     return;
   }
@@ -416,28 +426,30 @@ function applyRect(a, b) {
   const have = new Set(svs.map(v => lineKey(v.lines))), added = [];
   for (const f of map.queryRenderedFeatures(box, { layers: ['road'] })) {
     const ls = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates];
+    if (!mostlyInside(ls, poly, stepM)) continue;
     const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
     const v = { id: uid(), lines: ls.map(l => l.slice()) }; svs.push(v); added.push(v);
   }
-  if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; renderList(); status(`${added.length} 区間を塗りました。`); }
+  if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; renderList(); }
+  status(`${added.length} 区間を塗りました。`);
 }
 map.on('mousedown', (e) => {
   if (!paintMode || editing || spaceDown || e.originalEvent.button !== 0) return;
-  if (ptool() !== 'trace') { rectStart = e.point; return; }
+  if (ptool() !== 'trace') { rectStart = e.point; lassoPath = [[e.lngLat.lng, e.lngLat.lat]]; return; }
   painting = true; stroke = []; strokeStart = e.point; lastPt = e.point; strokePath = [[e.lngLat.lng, e.lngLat.lat]];
 });
 map.on('mousemove', (e) => {
-  if (rectStart) { if (Math.hypot(e.point.x - rectStart.x, e.point.y - rectStart.y) > 5) showRect(rectStart, e.point); return; }
+  if (rectStart) { if (Math.hypot(e.point.x - rectStart.x, e.point.y - rectStart.y) < 3) return; rectStart = e.point;
+    lassoPath.push([e.lngLat.lng, e.lngLat.lat]); showLasso(); return; }
   if (!painting) return;
   if (Math.hypot(e.point.x - lastPt.x, e.point.y - lastPt.y) < 3) return;
   lastPt = e.point; strokePath.push([e.lngLat.lng, e.lngLat.lat]); setBrush(strokePath);
 });
 const endStroke = (e) => {
   if (rectStart) {
-    const r = $('rect'), shown = r.style.display === 'block'; r.style.display = 'none';
-    if (shown && e) { const rc = map.getCanvasContainer().getBoundingClientRect();
-      applyRect(rectStart, { x: e.clientX - rc.left, y: e.clientY - rc.top }); }
-    rectStart = null; return;
+    const poly = lassoPath; lassoPath = []; rectStart = null; showLasso();
+    if (poly.length > 2) applyLasso(poly);
+    return;
   }
   if (!painting) return; painting = false;
   const path = strokePath; strokePath = []; setBrush([]);

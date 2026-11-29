@@ -38,6 +38,9 @@
   select { font-size: 14px; padding: 4px 6px; }
   .wp { width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 3px solid #1a5fb4; cursor: grab; }
   .wp.first { border-color: #26a269; } .wp.last { border-color: #c01c28; }
+  body.hide-side #side { display: none; }
+  #bSide { position: absolute; left: 10px; top: 10px; z-index: 6; width: 40px; height: 40px; border-radius: 8px; border: 1px solid #999;
+    background: #fff; font-size: 20px; line-height: 1; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
   #hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: rgba(26,95,180,.92); color: #fff;
     padding: 6px 14px; border-radius: 16px; font-size: 13px; z-index: 5; display: none; pointer-events: none; }
   details summary { cursor: pointer; font-size: 14px; font-weight: bold; color: #444; margin-top: 14px; }
@@ -55,7 +58,7 @@
 
     <h2>ストリートビューがある道を塗る</h2>
     <div class="row"><button id="bPaint">道を塗る：オフ</button><button id="bPaintUndo">1つ戻す</button></div>
-    <div class="note">オンにして白地図の道をクリック、または<b>ドラッグでなぞる</b>と<b style="color:#2a7de1">青</b>く塗られます（青い道をクリックで消えます）。塗るモード中に地図を動かすときは<b>スペースキーを押しながらドラッグ</b>。ズーム15くらいで使ってください。長い道は下の「＋ 新しい道を描く」で種類を「ストリートビューあり」にしてなぞると早いです。</div>
+    <div class="note">オンにして白地図の道をクリック、または<b>ドラッグでなぞる</b>と<b style="color:#2a7de1">青</b>く塗られます（青い道をクリックで消えます）。塗るモード中に地図を動かすときは<b>ホイールを押し込んだままドラッグ</b>（またはスペースキー＋ドラッグ）。ズーム15くらいで使ってください。長い道は下の「＋ 新しい道を描く」で種類を「ストリートビューあり」にしてなぞると早いです。</div>
     <div class="row"><span id="svInfo" class="note"></span><button class="warn" id="bSvClear" style="padding:3px 8px;font-size:12px">塗った道を全部消す</button></div>
 
     <h2>走りたい道</h2>
@@ -68,7 +71,7 @@
         <label><input type="radio" name="mode" value="snap" checked> 道路に沿って</label>
         <label><input type="radio" name="mode" value="line"> まっすぐ</label>
       </div>
-      <div class="note">地図をクリックで点を追加。点はドラッグで移動、右クリックで削除。<br>「道路に沿って」は点の間を道路でつなぎます（林道など道路データにない道は「まっすぐ」で）。</div>
+      <div class="note">地図をクリックで点を追加。点はドラッグで移動、右クリックで削除。ホイールを押し込んだままドラッグで地図を移動できます。<br>「道路に沿って」は点の間を道路でつなぎます（林道など道路データにない道は「まっすぐ」で）。</div>
       <div class="row"><span id="eInfo" class="note"></span></div>
       <div class="row">
         <button id="eUndo">1つ戻す</button>
@@ -98,7 +101,7 @@
     </details>
     <p class="note">出典：国土地理院ベクトルタイル。道路に沿った線は OpenStreetMap のデータを使う OSRM で計算しています。</p>
   </div>
-  <div id="map"><div id="hint">クリックで点を追加</div></div>
+  <div id="map"><button id="bSide" title="メニューを隠す／出す">☰</button><div id="hint">クリックで点を追加</div></div>
 </div>
 
 <script>
@@ -275,7 +278,7 @@ $('bNew').onclick = () => { setPaint(false); startEdit(null); };
 function setPaint(on) {
   paintMode = on; $('bPaint').classList.toggle('on', on); $('bPaint').textContent = on ? '道を塗る：オン' : '道を塗る：オフ';
   map.getCanvas().style.cursor = on ? 'pointer' : (editing ? 'crosshair' : '');
-  $('hint').textContent = 'クリック・ドラッグでなぞった道を青く塗る／青い道をクリックで消す／スペース＋ドラッグで地図を移動'; $('hint').style.display = on ? 'block' : 'none';
+  $('hint').textContent = 'クリック・ドラッグでなぞった道を青く塗る／青い道をクリックで消す／ホイール押し込み＋ドラッグで地図を移動'; $('hint').style.display = on ? 'block' : 'none';
   updatePan();
 }
 $('bPaint').onclick = () => { if (editing) { status('編集中の道を「決定」か「やめる」してから使ってください。', 'err'); return; } setPaint(!paintMode); };
@@ -467,6 +470,30 @@ $('gSaveCfg').onclick = () => {
 };
 $('gForget').onclick = () => { cfg.token = ''; try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (e) {} $('gToken').value = ''; status('トークンを消しました。'); };
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- 左のメニューを隠す／出す ----------
+const SIDE_KEY = 'plan_editor_hide_side';
+function setSide(hide) {
+  document.body.classList.toggle('hide-side', hide);
+  $('bSide').textContent = hide ? '☰' : '«'; $('bSide').title = hide ? 'メニューを出す' : 'メニューを隠す';
+  try { localStorage.setItem(SIDE_KEY, hide ? '1' : '0'); } catch (e) {}
+  map.resize();
+}
+$('bSide').onclick = () => setSide(!document.body.classList.contains('hide-side'));
+try { setSide(localStorage.getItem(SIDE_KEY) === '1'); } catch (e) { setSide(false); }
+
+// ---------- ホイールを押し込んだままドラッグで地図を移動（描く・塗るモード中も使える） ----------
+{
+  const cv = map.getCanvasContainer(); let mid = null;
+  cv.addEventListener('mousedown', (e) => { if (e.button !== 1) return; e.preventDefault(); e.stopPropagation(); mid = { x: e.clientX, y: e.clientY }; cv.style.cursor = 'grabbing'; }, true);
+  window.addEventListener('mousemove', (e) => {
+    if (!mid) return;
+    if (!(e.buttons & 4)) { mid = null; return; }
+    map.panBy([mid.x - e.clientX, mid.y - e.clientY], { duration: 0 }); mid = { x: e.clientX, y: e.clientY };
+  });
+  window.addEventListener('mouseup', (e) => { if (e.button === 1 && mid) { mid = null; map.getCanvas().style.cursor = paintMode ? 'pointer' : (editing ? 'crosshair' : ''); } });
+  cv.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
+}
 
 // ---------- 起動 ----------
 map.on('load', async () => {

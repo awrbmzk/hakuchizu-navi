@@ -54,7 +54,7 @@
       <label><input type="radio" name="ptool" value="rect"> 四角で塗る</label>
       <label><input type="radio" name="ptool" value="erase"> 四角で消す</label>
     </div>
-    <div class="note">青い線の上をドラッグでなぞる・四角で囲むとオレンジで塗られます。オレンジの道をクリックすると消えます。塗るモード中の地図の移動は<b>ホイールを押し込んだままドラッグ</b>。ズーム16以上で使ってください。</div>
+    <div class="note">道の上を太いブラシで<b>なぞって離す</b>と、なぞった道がまとめてオレンジで塗られます（横道は塗られません）。四角で囲んでも塗れます。オレンジの道をクリックすると消えます。塗るモード中の地図の移動は<b>ホイールを押し込んだままドラッグ</b>。ズーム16以上で使ってください。</div>
     <div class="row"><span id="svInfo" class="note"></span></div>
 
     <h2>保存</h2>
@@ -211,6 +211,53 @@ function setPaint(on) {
   $('hint').style.display = on ? 'block' : 'none';
 }
 const llOf = e => [e.latLng.lng(), e.latLng.lat()];
+// ---------- ブラシでなぞった線に沿う道を選ぶ ----------
+const BRUSH_PX = 14;                                     // ブラシの半径（画面のピクセル）
+// 点から折れ線（なぞった跡）までの距離（m）
+function distToPath(q, path) {
+  const k = Math.cos(q[1] * Math.PI / 180) * 111320, kl = 110540; let b = Infinity;
+  for (let i = 1; i < path.length; i++) {
+    const ax = (path[i - 1][0] - q[0]) * k, ay = (path[i - 1][1] - q[1]) * kl, bx = (path[i][0] - q[0]) * k, by = (path[i][1] - q[1]) * kl, dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    let t = L ? -(ax * dx + ay * dy) / L : 0; t = Math.max(0, Math.min(1, t)); b = Math.min(b, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  if (path.length === 1) b = dist(q, path[0]);
+  return b;
+}
+// 線をおよそ step m ごとに区切った点
+function samplesOf(l, step) {
+  const out = [l[0]];
+  for (let i = 1; i < l.length; i++) { const d = dist(l[i - 1], l[i]), n = Math.max(1, Math.ceil(d / step));
+    for (let j = 1; j <= n; j++) { const t = j / n; out.push([l[i - 1][0] + (l[i][0] - l[i - 1][0]) * t, l[i - 1][1] + (l[i][1] - l[i - 1][1]) * t]); } }
+  return out;
+}
+// 道路の区間のうち、長さの半分以上がブラシの中に入っているもの
+function roadsAlongPath(roads, path, tolM) {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  path.forEach(c => { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); });
+  const dLat = tolM / 110540, dLng = tolM / (111320 * Math.cos(s * Math.PI / 180));
+  w -= dLng; e += dLng; s -= dLat; n += dLat;
+  const out = [];
+  for (const ls of roads) {
+    let tot = 0, hit = 0;
+    for (const l of ls) {
+      if (!l.some(c => c[0] >= w && c[0] <= e && c[1] >= s && c[1] <= n)) { tot += l.length; continue; }
+      const pts = samplesOf(l, Math.max(2, tolM / 3)); tot += pts.length;
+      for (const q of pts) if (distToPath(q, path) <= tolM) hit++;
+    }
+    if (!(tot && hit / tot >= 0.5)) continue;
+    // なぞった向きと60°以上ずれた道（ブラシに収まってしまう短い枝道など）は塗らない
+    const l = ls.reduce((a, b) => (b.length > a.length ? b : a)), a0 = l[0], a1 = l[l.length - 1];
+    const k = Math.cos(a0[1] * Math.PI / 180) * 111320, kl = 110540, mid = [(a0[0] + a1[0]) / 2, (a0[1] + a1[1]) / 2];
+    let bi = 1, bd = Infinity; for (let i = 1; i < path.length; i++) { const d = dist(mid, path[i]); if (d < bd) { bd = d; bi = i; } }
+    const p0 = path[Math.max(0, bi - 2)], p1 = path[Math.min(path.length - 1, bi + 1)];
+    const rv = [(a1[0] - a0[0]) * k, (a1[1] - a0[1]) * kl], pv = [(p1[0] - p0[0]) * k, (p1[1] - p0[1]) * kl];
+    const n1 = Math.hypot(...rv), n2 = Math.hypot(...pv);
+    if (n1 > 0.5 && n2 > 0.5 && Math.abs((rv[0] * pv[0] + rv[1] * pv[1]) / (n1 * n2)) < 0.5) continue;
+    out.push(ls);
+  }
+  return out;
+}
+let brush = null, strokePath = [];
 function initPaintHandlers() {
   // 画面上の位置 → 緯度経度（OverlayView の投影を使う）
   const ov = new google.maps.OverlayView(); ov.onAdd = () => {}; ov.draw = () => {}; ov.onRemove = () => {}; ov.setMap(map);
@@ -234,7 +281,10 @@ function initPaintHandlers() {
     ev.preventDefault(); ev.stopPropagation();
     const ll = toLatLng(ev); if (!ll) return;
     down = { x: ev.clientX, y: ev.clientY, ll, moved: false };
-    if (ptool() === 'trace') { tracing = true; stroke = []; lastLL = [ll.lng(), ll.lat()]; }
+    if (ptool() === 'trace') {
+      tracing = true; strokePath = [[ll.lng(), ll.lat()]];
+      brush = new google.maps.Polyline({ map, path: [ll], clickable: false, strokeColor: '#e66100', strokeOpacity: 0.3, strokeWeight: BRUSH_PX * 2 });
+    }
     else { rectStart = ll; }
   }, true);
   window.addEventListener('mousemove', async (ev) => {
@@ -256,14 +306,10 @@ function initPaintHandlers() {
       else rect.setBounds(b);
       return;
     }
-    if (!tracing || busy) return;
-    const ll = [e.lng(), e.lat()], k = Math.cos(ll[1] * Math.PI / 180) * 111320;
-    const dir = [(ll[0] - lastLL[0]) * k, (ll[1] - lastLL[1]) * 110540];
-    if (Math.hypot(...dir) < 4 * mPerPx()) return;
-    lastLL = ll; if (map.getZoom() < 15) return;
-    busy = true; const best = await roadAt(ll, dir); busy = false;
-    if (!best || painted().has(lineKey(best))) return;
-    const v = { id: uid(), lines: best.map(l => l.slice()) }; svs.push(v); stroke.push(v); addOne(v); dirty = true;
+    if (!tracing) return;
+    const ll = [e.lng(), e.lat()], lst = strokePath[strokePath.length - 1];
+    if (dist(lst, ll) < 3 * mPerPx()) return;
+    strokePath.push(ll); brush.getPath().push(e);
   });
   window.addEventListener('mouseup', async (ev) => {
     if (ev.button === 1) { mid = null; return; }
@@ -299,7 +345,23 @@ function initPaintHandlers() {
       if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; drawSv(); }
       status(`${added.length} 区間を塗りました。`); return;
     }
-    if (tracing) { tracing = false; if (stroke.length) { paintStack.push({ op: 'addMany', vs: stroke }); drawSv(); } stroke = []; }
+    if (tracing) {
+      tracing = false;
+      const path = strokePath; strokePath = [];
+      if (map.getZoom() < 15) { if (brush) brush.setMap(null); brush = null; status('もう少し拡大してから（ズーム16くらい）なぞってください。', 'err'); return; }
+      const tolM = BRUSH_PX * mPerPx();
+      let w = Infinity, so = Infinity, ea = -Infinity, no = -Infinity;
+      path.forEach(c => { w = Math.min(w, c[0]); ea = Math.max(ea, c[0]); so = Math.min(so, c[1]); no = Math.max(no, c[1]); });
+      const pad = tolM * 2, dLat = pad / 110540, dLng = pad / (111320 * Math.cos(so * Math.PI / 180));
+      const roads = await roadsInBox(w - dLng, so - dLat, ea + dLng, no + dLat);
+      if (brush) brush.setMap(null); brush = null;
+      if (!roads) { status('一度になぞる範囲が広すぎます。少しずつなぞってください。', 'err'); return; }
+      const have = painted(), added = [];
+      for (const ls of roadsAlongPath(roads, path, tolM)) { const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
+        const v = { id: uid(), lines: ls.map(l => l.slice()) }; svs.push(v); added.push(v); }
+      if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; drawSv(); status(`${added.length} 区間を塗りました。`); }
+      else status('なぞった所に塗れる道が見つかりませんでした。道の線の上をなぞってください。');
+    }
   });
   box.addEventListener('auxclick', (ev) => { if (ev.button === 1) ev.preventDefault(); });
   // 塗るモード中にGoogleマップ自身のクリック（場所の情報など）が出ないように

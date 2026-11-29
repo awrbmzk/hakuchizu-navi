@@ -69,7 +69,7 @@
       <label><input type="radio" name="ptool" value="rect"> 四角で塗る</label>
       <label><input type="radio" name="ptool" value="erase"> 四角で消す</label>
     </div>
-    <div class="note">オンにして白地図の道をクリック、または<b>ドラッグでなぞる</b>と<b style="color:#2a7de1">青</b>く塗られます（青い道をクリックで消えます）。塗るモード中に地図を動かすときは<b>ホイールを押し込んだままドラッグ</b>（またはスペースキー＋ドラッグ）。ズーム15くらいで使ってください。長い道は下の「＋ 新しい道を描く」で種類を「ストリートビューあり」にしてなぞると早いです。</div>
+    <div class="note">オンにして白地図の道をクリック、または太いブラシで<b>なぞって離す</b>と、なぞった道がまとめて<b style="color:#2a7de1">青</b>く塗られます（青い道をクリックで消えます）。塗るモード中に地図を動かすときは<b>ホイールを押し込んだままドラッグ</b>（またはスペースキー＋ドラッグ）。ズーム15くらいで使ってください。長い道は下の「＋ 新しい道を描く」で種類を「ストリートビューあり」にしてなぞると早いです。</div>
     <div class="row"><span id="svInfo" class="note"></span><button class="warn" id="bSvClear" style="padding:3px 8px;font-size:12px">塗った道を全部消す</button></div>
 
     <h2>走りたい道</h2>
@@ -146,7 +146,8 @@ const map = new maplibregl.Map({ container: 'map', center: [139.342, 36.412], zo
       gsi: { type: 'vector', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/{z}/{x}/{y}.pbf'], minzoom: 4, maxzoom: 16 },
       plans: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       sv: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
-      edit: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
+      edit: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+      brush: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#fff' } },
@@ -165,6 +166,7 @@ const map = new maplibregl.Map({ container: 'map', center: [139.342, 36.412], zo
       { id: 'sv', type: 'line', source: 'sv', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2a7de1', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 16, 7], 'line-opacity': 0.75 } },
       { id: 'plans-case', type: 'line', source: 'plans', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['case', ['get', 'sel'], 12, 9] } },
       { id: 'plans', type: 'line', source: 'plans', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'sel'], 8, 6], 'line-opacity': 0.85 } },
+      { id: 'brush', type: 'line', source: 'brush', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2a7de1', 'line-width': 28, 'line-opacity': 0.25 } },
       { id: 'edit-line', type: 'line', source: 'edit', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 7, 'line-opacity': 0.9 } }
     ] } });
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
@@ -339,6 +341,54 @@ map.on('click', (e) => {
   const v = { id: uid(), lines: best.map(l => l.slice()) };
   svs.push(v); paintStack.push({ op: 'add', v }); dirty = true; renderList(); status('');
 });
+// ---------- ブラシでなぞった線に沿う道を選ぶ ----------
+const BRUSH_PX = 14;
+// 点から折れ線（なぞった跡）までの距離（m）
+function distToPath(q, path) {
+  const k = Math.cos(q[1] * Math.PI / 180) * 111320, kl = 110540; let b = Infinity;
+  for (let i = 1; i < path.length; i++) {
+    const ax = (path[i - 1][0] - q[0]) * k, ay = (path[i - 1][1] - q[1]) * kl, bx = (path[i][0] - q[0]) * k, by = (path[i][1] - q[1]) * kl, dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    let t = L ? -(ax * dx + ay * dy) / L : 0; t = Math.max(0, Math.min(1, t)); b = Math.min(b, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  if (path.length === 1) b = dist(q, path[0]);
+  return b;
+}
+// 線をおよそ step m ごとに区切った点
+function samplesOf(l, step) {
+  const out = [l[0]];
+  for (let i = 1; i < l.length; i++) { const d = dist(l[i - 1], l[i]), n = Math.max(1, Math.ceil(d / step));
+    for (let j = 1; j <= n; j++) { const t = j / n; out.push([l[i - 1][0] + (l[i][0] - l[i - 1][0]) * t, l[i - 1][1] + (l[i][1] - l[i - 1][1]) * t]); } }
+  return out;
+}
+// 道路の区間のうち、長さの半分以上がブラシの中に入っているもの
+function roadsAlongPath(roads, path, tolM) {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  path.forEach(c => { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); });
+  const dLat = tolM / 110540, dLng = tolM / (111320 * Math.cos(s * Math.PI / 180));
+  w -= dLng; e += dLng; s -= dLat; n += dLat;
+  const out = [];
+  for (const ls of roads) {
+    let tot = 0, hit = 0;
+    for (const l of ls) {
+      if (!l.some(c => c[0] >= w && c[0] <= e && c[1] >= s && c[1] <= n)) { tot += l.length; continue; }
+      const pts = samplesOf(l, Math.max(2, tolM / 3)); tot += pts.length;
+      for (const q of pts) if (distToPath(q, path) <= tolM) hit++;
+    }
+    if (!(tot && hit / tot >= 0.5)) continue;
+    // なぞった向きと60°以上ずれた道（ブラシに収まってしまう短い枝道など）は塗らない
+    const l = ls.reduce((a, b) => (b.length > a.length ? b : a)), a0 = l[0], a1 = l[l.length - 1];
+    const k = Math.cos(a0[1] * Math.PI / 180) * 111320, kl = 110540, mid = [(a0[0] + a1[0]) / 2, (a0[1] + a1[1]) / 2];
+    let bi = 1, bd = Infinity; for (let i = 1; i < path.length; i++) { const d = dist(mid, path[i]); if (d < bd) { bd = d; bi = i; } }
+    const p0 = path[Math.max(0, bi - 2)], p1 = path[Math.min(path.length - 1, bi + 1)];
+    const rv = [(a1[0] - a0[0]) * k, (a1[1] - a0[1]) * kl], pv = [(p1[0] - p0[0]) * k, (p1[1] - p0[1]) * kl];
+    const n1 = Math.hypot(...rv), n2 = Math.hypot(...pv);
+    if (n1 > 0.5 && n2 > 0.5 && Math.abs((rv[0] * pv[0] + rv[1] * pv[1]) / (n1 * n2)) < 0.5) continue;
+    out.push(ls);
+  }
+  return out;
+}
+let strokePath = [];
+const setBrush = (path) => map.getSource('brush').setData({ type: 'FeatureCollection', features: path.length > 1 ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: path } }] : [] });
 // ドラッグでなぞって塗る（スペースキーを押している間は地図を動かせる）
 let painting = false, stroke = [], strokeStart = null, spaceDown = false, lastPt = null;
 function updatePan() { if (paintMode && !spaceDown) map.dragPan.disable(); else map.dragPan.enable(); }
@@ -369,20 +419,13 @@ function applyRect(a, b) {
 map.on('mousedown', (e) => {
   if (!paintMode || editing || spaceDown || e.originalEvent.button !== 0) return;
   if (ptool() !== 'trace') { rectStart = e.point; return; }
-  painting = true; stroke = []; strokeStart = e.point; lastPt = e.point;
+  painting = true; stroke = []; strokeStart = e.point; lastPt = e.point; strokePath = [[e.lngLat.lng, e.lngLat.lat]];
 });
 map.on('mousemove', (e) => {
   if (rectStart) { if (Math.hypot(e.point.x - rectStart.x, e.point.y - rectStart.y) > 5) showRect(rectStart, e.point); return; }
   if (!painting) return;
-  if (Math.hypot(e.point.x - strokeStart.x, e.point.y - strokeStart.y) < 5 && !stroke.length) return;
-  if (map.getZoom() < 14) return;
-  const dx = e.point.x - lastPt.x, dy = e.point.y - lastPt.y;
-  if (Math.hypot(dx, dy) < 4) return;                    // 少し動いてから向きを決める
-  lastPt = e.point;
-  const best = roadAt(e.point, e.lngLat, [dx, dy]);
-  if (!best || alreadyPainted(best)) return;
-  const v = { id: uid(), lines: best.map(l => l.slice()) };
-  svs.push(v); stroke.push(v); dirty = true; drawSv();
+  if (Math.hypot(e.point.x - lastPt.x, e.point.y - lastPt.y) < 3) return;
+  lastPt = e.point; strokePath.push([e.lngLat.lng, e.lngLat.lat]); setBrush(strokePath);
 });
 const endStroke = (e) => {
   if (rectStart) {
@@ -392,8 +435,20 @@ const endStroke = (e) => {
     rectStart = null; return;
   }
   if (!painting) return; painting = false;
-  if (stroke.length) { paintStack.push({ op: 'addMany', vs: stroke }); renderList(); }
-  stroke = [];
+  const path = strokePath; strokePath = []; setBrush([]);
+  if (path.length < 2) return;                                     // ほとんど動いていない（クリックとして扱う）
+  if (map.getZoom() < 14) { status('もう少し拡大してから（ズーム15くらい）なぞってください。', 'err'); return; }
+  // なぞった範囲の道路（中心線）を画面から集めて、ブラシに沿うものを選ぶ
+  const pts = path.map(c => map.project(c)); const pad = BRUSH_PX * 2;
+  const xs = pts.map(q => q.x), ys = pts.map(q => q.y);
+  const box = [[Math.min(...xs) - pad, Math.min(...ys) - pad], [Math.max(...xs) + pad, Math.max(...ys) + pad]];
+  const roads = map.queryRenderedFeatures(box, { layers: ['road'] }).map(f => f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates]);
+  const mpp = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / (512 * 2 ** map.getZoom());
+  const have = new Set(svs.map(v => lineKey(v.lines))), added = [];
+  for (const ls of roadsAlongPath(roads, path, BRUSH_PX * mpp)) { const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
+    const v = { id: uid(), lines: ls.map(l => l.slice()) }; svs.push(v); added.push(v); }
+  if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; renderList(); status(`${added.length} 区間を塗りました。`); }
+  else status('なぞった所に塗れる道が見つかりませんでした。道の線の上をなぞってください。');
 };
 window.addEventListener('mouseup', endStroke);
 document.addEventListener('keydown', (e) => { if (e.code === 'Space' && paintMode && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { e.preventDefault(); spaceDown = true; updatePan(); map.getCanvas().style.cursor = 'grab'; } });

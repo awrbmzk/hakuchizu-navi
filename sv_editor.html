@@ -166,7 +166,8 @@ let overlay = null, roadLayer = null;
 function makeRoadLayer() {
   return new deck.MVTLayer({
     id: 'gsi-roads', data: 'https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/{z}/{x}/{y}.pbf',
-    minZoom: 4, maxZoom: 16, binary: false, loadOptions: { mvt: { layers: ['road', 'boundary'] } },
+    minZoom: 4, maxZoom: 15, loadOptions: { mvt: { layers: ['road', 'boundary'] } },   // ズーム15のデータ（道路中心線は全部入り・道路縁なし）で軽く描く
+    refinementStrategy: 'no-overlap', maxRequests: 8,
     visible: $('oRoads').checked, pickable: false, lineWidthUnits: 'pixels', lineCapRounded: true, lineJointRounded: true,
     getLineColor: f => { const c = Number(f.properties.ftCode);
       if (c === 1211 || c === 1212) return [0, 0, 0, 230];               // 都県界・市町村界
@@ -205,25 +206,47 @@ function nearestPainted(ll) {
 let tracing = false, stroke = [], lastLL = null, rect = null, rectStart = null, busy = false;
 function setPaint(on) {
   paintMode = on; $('bPaint').classList.toggle('on', on); $('bPaint').textContent = on ? '道を塗る：オン' : '道を塗る：オフ';
-  map.setOptions({ draggable: !on, draggableCursor: on ? 'crosshair' : null, disableDoubleClickZoom: on });
+  map.setOptions({ draggableCursor: on ? 'crosshair' : null, disableDoubleClickZoom: on });
   $('hint').textContent = { trace: 'ドラッグでなぞった道を塗る', rect: 'ドラッグで四角く囲んだ道を塗る', erase: 'ドラッグで四角く囲んだ塗った道を消す' }[ptool()] + '／オレンジをクリックで消す／ホイール押し込みで移動';
   $('hint').style.display = on ? 'block' : 'none';
 }
 const llOf = e => [e.latLng.lng(), e.latLng.lat()];
 function initPaintHandlers() {
-  map.addListener('mousedown', (e) => {
-    if (!paintMode || e.domEvent.button !== 0) return;
-    if (ptool() === 'trace') { tracing = true; stroke = []; lastLL = llOf(e); return; }
-    rectStart = e.latLng;
-    rect = new google.maps.Rectangle({ map, bounds: new google.maps.LatLngBounds(e.latLng, e.latLng), clickable: false,
-      strokeColor: ptool() === 'erase' ? '#c01c28' : '#e66100', strokeWeight: 2, fillOpacity: 0.12, fillColor: ptool() === 'erase' ? '#c01c28' : '#e66100' });
-  });
-  map.addListener('mousemove', async (e) => {
-    if (rect) { rect.setBounds(new google.maps.LatLngBounds(
-      { lat: Math.min(rectStart.lat(), e.latLng.lat()), lng: Math.min(rectStart.lng(), e.latLng.lng()) },
-      { lat: Math.max(rectStart.lat(), e.latLng.lat()), lng: Math.max(rectStart.lng(), e.latLng.lng()) })); return; }
+  // 画面上の位置 → 緯度経度（OverlayView の投影を使う）
+  const ov = new google.maps.OverlayView(); ov.onAdd = () => {}; ov.draw = () => {}; ov.onRemove = () => {}; ov.setMap(map);
+  const box = $('map');
+  const toLatLng = (ev) => { const r = box.getBoundingClientRect(), pr = ov.getProjection(); if (!pr) return null;
+    return pr.fromContainerPixelToLatLng(new google.maps.Point(ev.clientX - r.left, ev.clientY - r.top)); };
+  let down = null, mid = null;
+  // Googleマップはポインターイベントでドラッグを始めるので、塗るモードの左ボタンとホイール押し込みは先に止める
+  // （preventDefault はしない：すると後の mousedown/mousemove が来なくなる）
+  box.addEventListener('pointerdown', (ev) => { if ((paintMode && ev.button === 0) || ev.button === 1) ev.stopPropagation(); }, true);
+  // 左ボタン：塗るモードのときはGoogleマップのドラッグを止めて、こちらで受け取る（ホイールでの拡大・縮小はそのまま使える）
+  box.addEventListener('mousedown', (ev) => {
+    if (ev.button === 1) { ev.preventDefault(); ev.stopPropagation(); mid = { x: ev.clientX, y: ev.clientY }; return; }
+    if (!paintMode || ev.button !== 0) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const ll = toLatLng(ev); if (!ll) return;
+    down = { x: ev.clientX, y: ev.clientY, ll, moved: false };
+    if (ptool() === 'trace') { tracing = true; stroke = []; lastLL = [ll.lng(), ll.lat()]; }
+    else { rectStart = ll; }
+  }, true);
+  window.addEventListener('mousemove', async (ev) => {
+    if (mid) { if (!(ev.buttons & 4)) { mid = null; return; } map.panBy(mid.x - ev.clientX, mid.y - ev.clientY); mid = { x: ev.clientX, y: ev.clientY }; return; }
+    if (!down) return;
+    if (!down.moved && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) < 4) return;
+    down.moved = true;
+    const e = toLatLng(ev); if (!e) return;
+    if (rectStart) {
+      const b = new google.maps.LatLngBounds({ lat: Math.min(rectStart.lat(), e.lat()), lng: Math.min(rectStart.lng(), e.lng()) },
+                                             { lat: Math.max(rectStart.lat(), e.lat()), lng: Math.max(rectStart.lng(), e.lng()) });
+      if (!rect) rect = new google.maps.Rectangle({ map, bounds: b, clickable: false, strokeWeight: 2, fillOpacity: 0.12,
+        strokeColor: ptool() === 'erase' ? '#c01c28' : '#e66100', fillColor: ptool() === 'erase' ? '#c01c28' : '#e66100' });
+      else rect.setBounds(b);
+      return;
+    }
     if (!tracing || busy) return;
-    const ll = llOf(e), k = Math.cos(ll[1] * Math.PI / 180) * 111320;
+    const ll = [e.lng(), e.lat()], k = Math.cos(ll[1] * Math.PI / 180) * 111320;
     const dir = [(ll[0] - lastLL[0]) * k, (ll[1] - lastLL[1]) * 110540];
     if (Math.hypot(...dir) < 4 * mPerPx()) return;
     lastLL = ll; if (map.getZoom() < 15) return;
@@ -231,14 +254,27 @@ function initPaintHandlers() {
     if (!best || painted().has(lineKey(best))) return;
     const v = { id: uid(), lines: best.map(l => l.slice()) }; svs.push(v); stroke.push(v); addOne(v); dirty = true;
   });
-  const up = async () => {
-    if (rect) {
+  window.addEventListener('mouseup', async (ev) => {
+    if (ev.button === 1) { mid = null; return; }
+    if (!down || ev.button !== 0) return;
+    const d = down; down = null;
+    if (!d.moved) {                                                  // クリック：オレンジなら消す、なぞるモードなら1区間塗る
+      tracing = false; rectStart = null;
+      const ll = [d.ll.lng(), d.ll.lat()], hit = nearestPainted(ll);
+      if (hit) { const i = svs.indexOf(hit); svs.splice(i, 1); paintStack.push({ op: 'del', v: hit, i }); dirty = true; drawSv(); return; }
+      if (ptool() !== 'trace') return;
+      if (map.getZoom() < 15) { status('もう少し拡大してから道をクリックしてください。', 'err'); return; }
+      const best = await roadAt(ll); if (!best || painted().has(lineKey(best))) return;
+      const v = { id: uid(), lines: best.map(l => l.slice()) }; svs.push(v); paintStack.push({ op: 'add', v }); dirty = true; drawSv();
+      return;
+    }
+    if (rectStart) {
+      rectStart = null; if (!rect) return;
       const b = rect.getBounds(); rect.setMap(null); rect = null;
       const sw = b.getSouthWest(), ne = b.getNorthEast();
-      if (Math.abs(ne.lat() - sw.lat()) < 1e-6) return;            // ほぼ動いていない
+      const inBox = c => c[0] >= sw.lng() && c[0] <= ne.lng() && c[1] >= sw.lat() && c[1] <= ne.lat();
       if (ptool() === 'erase') {
-        const inBox = l => l.some(c => c[0] >= sw.lng() && c[0] <= ne.lng() && c[1] >= sw.lat() && c[1] <= ne.lat());
-        const removed = svs.filter(v => v.lines.some(inBox)); if (!removed.length) return;
+        const removed = svs.filter(v => v.lines.some(l => l.some(inBox))); if (!removed.length) return;
         const ids = new Set(removed.map(v => v.id)); svs = svs.filter(v => !ids.has(v.id));
         paintStack.push({ op: 'delMany', vs: removed }); dirty = true; drawSv(); status(`${removed.length} 区間を消しました。`); return;
       }
@@ -247,31 +283,16 @@ function initPaintHandlers() {
       const roads = await roadsInBox(sw.lng(), sw.lat(), ne.lng(), ne.lat());
       if (!roads) { status('範囲が広すぎます。もう少し小さく囲んでください。', 'err'); return; }
       const have = painted(), added = [];
-      const hits = l => l.some((c, i) => (c[0] >= sw.lng() && c[0] <= ne.lng() && c[1] >= sw.lat() && c[1] <= ne.lat()));
-      for (const ls of roads) { if (!ls.some(hits)) continue; const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
+      for (const ls of roads) { if (!ls.some(l => l.some(inBox))) continue; const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
         const v = { id: uid(), lines: ls.map(l => l.slice()) }; svs.push(v); added.push(v); }
       if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; drawSv(); }
       status(`${added.length} 区間を塗りました。`); return;
     }
     if (tracing) { tracing = false; if (stroke.length) { paintStack.push({ op: 'addMany', vs: stroke }); drawSv(); } stroke = []; }
-  };
-  map.addListener('mouseup', up); window.addEventListener('mouseup', up);
-  map.addListener('click', async (e) => {
-    if (!paintMode) return;
-    const ll = llOf(e), hit = nearestPainted(ll);
-    if (hit) { const i = svs.indexOf(hit); svs.splice(i, 1); paintStack.push({ op: 'del', v: hit, i }); dirty = true; drawSv(); return; }
-    if (ptool() !== 'trace') return;
-    if (map.getZoom() < 15) { status('もう少し拡大してから道をクリックしてください。', 'err'); return; }
-    const best = await roadAt(ll); if (!best || painted().has(lineKey(best))) return;
-    const v = { id: uid(), lines: best.map(l => l.slice()) }; svs.push(v); paintStack.push({ op: 'add', v }); dirty = true; drawSv();
   });
-  // ホイールを押し込んだままドラッグで地図を移動
-  const box = $('map'); let mid = null;
-  box.addEventListener('mousedown', (e) => { if (e.button !== 1) return; e.preventDefault(); mid = { x: e.clientX, y: e.clientY }; }, true);
-  window.addEventListener('mousemove', (e) => { if (!mid) return; if (!(e.buttons & 4)) { mid = null; return; }
-    map.panBy(mid.x - e.clientX, mid.y - e.clientY); mid = { x: e.clientX, y: e.clientY }; });
-  window.addEventListener('mouseup', (e) => { if (e.button === 1) mid = null; });
-  box.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
+  box.addEventListener('auxclick', (ev) => { if (ev.button === 1) ev.preventDefault(); });
+  // 塗るモード中にGoogleマップ自身のクリック（場所の情報など）が出ないように
+  box.addEventListener('click', (ev) => { if (paintMode) { ev.stopPropagation(); } }, true);
 }
 $('bPaint').onclick = () => { if (map) setPaint(!paintMode); };
 document.querySelectorAll('input[name=ptool]').forEach(r => r.onchange = () => { if (map) setPaint(true); });

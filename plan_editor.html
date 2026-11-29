@@ -45,6 +45,8 @@
     background: #fff; font-size: 20px; line-height: 1; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
   #bGmap { position: absolute; left: 58px; top: 10px; z-index: 6; height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #999;
     background: #fff; font-size: 14px; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+  #bSvEd { position: absolute; left: 200px; top: 10px; z-index: 6; height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #e66100;
+    background: #fff; color: #e66100; font-size: 14px; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
   #hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: rgba(26,95,180,.92); color: #fff;
     padding: 6px 14px; border-radius: 16px; font-size: 13px; z-index: 5; display: none; pointer-events: none; }
   details summary { cursor: pointer; font-size: 14px; font-weight: bold; color: #444; margin-top: 14px; }
@@ -110,7 +112,7 @@
     </details>
     <p class="note">出典：国土地理院ベクトルタイル。道路に沿った線は OpenStreetMap のデータを使う OSRM で計算しています。</p>
   </div>
-  <div id="map"><button id="bSide" title="メニューを隠す／出す">☰</button><button id="bGmap" title="この場所をGoogleマップで開く（別のタブ）">G</button><div id="hint">クリックで点を追加</div><div id="rect"></div></div>
+  <div id="map"><button id="bSide" title="メニューを隠す／出す">☰</button><button id="bGmap" title="この場所をGoogleマップで開く（別のタブ）">G</button><button id="bSvEd" title="Googleマップでストリートビューの青線を見ながら塗る（別のタブ）">青線を見ながら塗る</button><div id="hint">クリックで点を追加</div><div id="rect"></div></div>
 </div>
 
 <script>
@@ -547,6 +549,14 @@ $('bGmap').onclick = () => {
   window.open(url, 'hakuchizu_gmap');
 };
 
+$('bSvEd').onclick = () => {
+  if (dirty) { status('先に「GitHubに保存」してから開いてください（保存していない分は、向こうのページに出ません）。', 'err'); return; }
+  const c = map.getCenter();
+  window.open(`sv_editor.html#${c.lat.toFixed(6)},${c.lng.toFixed(6)},${Math.min(21, Math.round(map.getZoom() + 1))}`, 'hakuchizu_sveditor');
+};
+// URLの #緯度,経度,ズーム で開いた場所を表示（「青線を見ながら塗る」ページから来たとき）
+const hashView = (() => { const m = location.hash.slice(1).split(',').map(Number); return m.length === 3 && m.every(isFinite) ? m : null; })();
+
 // ---------- 起動 ----------
 map.on('load', async () => {
   applyLayers();
@@ -554,6 +564,7 @@ map.on('load', async () => {
   if (draft && draft.dirty) { setData(draft.data); dirty = true; drawPlans(); renderList(); status('前回保存していなかった変更を復元しました。'); }
   else { renderList(); const ok = await loadFromGitHub(true); if (!ok && !cfg.token) { $('setup').open = true; status('はじめに「GitHubの設定」でトークンを入れてください（入れなくても描くことはできます）。'); } }
   drawSv();
+  if (hashView) { map.jumpTo({ center: [hashView[1], hashView[0]], zoom: hashView[2] }); return; }
   const allC = plans.flatMap(p => p.coords).concat(svs.flatMap(v => v.lines.flat())); if (allC.length) fitCoords(allC);
 });
 }

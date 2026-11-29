@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ストリートビューを見ながら塗る</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: "Yu Gothic", "Meiryo", "Hiragino Sans", sans-serif; color: #222; }
+  #wrap { display: flex; height: 100%; }
+  #side { width: 320px; flex: none; overflow-y: auto; border-right: 1px solid #ccc; background: #fafafa; padding: 12px 14px; }
+  body.hide-side #side { display: none; }
+  #mapbox { flex: 1; position: relative; }
+  #map { position: absolute; inset: 0; }
+  h1 { font-size: 17px; margin: 0 0 8px; }
+  h2 { font-size: 14px; margin: 14px 0 6px; color: #444; border-bottom: 1px solid #ddd; padding-bottom: 3px; }
+  button { font-size: 14px; padding: 7px 11px; border-radius: 6px; border: 1px solid #999; background: #fff; cursor: pointer; }
+  button.main { background: #1a5fb4; color: #fff; border-color: #1a5fb4; }
+  button.warn { color: #c01c28; border-color: #c01c28; }
+  button:disabled { opacity: .45; cursor: default; }
+  #bPaint.on { background: #e66100; color: #fff; border-color: #e66100; }
+  input[type=text], input[type=password] { font-size: 14px; padding: 6px 8px; border: 1px solid #aaa; border-radius: 6px; width: 100%; }
+  .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+  .note { font-size: 12px; color: #555; line-height: 1.6; }
+  #status { font-size: 13px; margin: 8px 0; min-height: 1.4em; white-space: pre-line; }
+  #status.err { color: #c01c28; } #status.ok { color: #26a269; }
+  #bSide { position: absolute; left: 10px; bottom: 30px; z-index: 6; width: 40px; height: 40px; border-radius: 8px; border: 1px solid #999;
+    background: #fff; font-size: 20px; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+  #hint { position: absolute; left: 50%; top: 60px; transform: translateX(-50%); background: rgba(230,97,0,.93); color: #fff; padding: 6px 14px;
+    border-radius: 16px; font-size: 13px; z-index: 5; display: none; pointer-events: none; white-space: nowrap; }
+  #nokey { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #f3f3f3; z-index: 7; padding: 20px; text-align: center; }
+  #nokey div { max-width: 460px; line-height: 1.8; font-size: 14px; }
+  details summary { cursor: pointer; font-size: 14px; font-weight: bold; color: #444; margin-top: 14px; }
+  .legend span { display: inline-block; width: 22px; height: 5px; vertical-align: middle; margin-right: 4px; border-radius: 2px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="side">
+    <h1>ストリートビューを見ながら塗る</h1>
+    <div class="note legend"><span style="background:#4a8ef0"></span>Googleのストリートビューがある道　<span style="background:#e66100"></span>あなたが塗った道</div>
+
+    <h2>塗る</h2>
+    <div class="row"><button id="bPaint">道を塗る：オフ</button><button id="bUndo">1つ戻す</button></div>
+    <div class="row">
+      <label><input type="radio" name="ptool" value="trace" checked> なぞる</label>
+      <label><input type="radio" name="ptool" value="rect"> 四角で塗る</label>
+      <label><input type="radio" name="ptool" value="erase"> 四角で消す</label>
+    </div>
+    <div class="note">青い線の上をドラッグでなぞる・四角で囲むとオレンジで塗られます。オレンジの道をクリックすると消えます。塗るモード中の地図の移動は<b>ホイールを押し込んだままドラッグ</b>。ズーム16以上で使ってください。</div>
+    <div class="row"><span id="svInfo" class="note"></span></div>
+
+    <h2>保存</h2>
+    <div class="row"><button class="main" id="bSave">GitHubに保存</button><button id="bReload">読み込み直す</button></div>
+    <div id="status"></div>
+    <div class="note">白地図の「走りたい道エディタ」と同じデータ（plan.geojson）に保存します。両方で同時に編集せず、片方で保存してからもう片方を「読み込み直す」してください。</div>
+    <div class="row"><button id="bEditor">白地図のエディタでこの場所を開く</button></div>
+
+    <details id="setup">
+      <summary>設定</summary>
+      <div class="note" style="margin-top:6px">GoogleマップのAPIキー</div>
+      <div class="row"><input id="gKey" type="password" placeholder="AIza…"></div>
+      <div class="note">GitHub（走りたい道エディタと同じブラウザなら入力不要）</div>
+      <div class="row"><input id="gOwner" type="text" style="width:48%"><input id="gRepo" type="text" style="width:48%"></div>
+      <div class="row"><input id="gToken" type="password" placeholder="アクセストークン（github_pat_…）"></div>
+      <div class="row"><button id="bSaveCfg">設定を保存</button></div>
+      <div class="note">キーとトークンはこのPCのブラウザの中にだけ保存されます。APIキーは Google Cloud で「HTTPリファラー：awrbmzk.github.io/*」に制限しておくと安全です。</div>
+    </details>
+    <p class="note">地図：Google マップ。塗る道の形は国土地理院ベクトルタイル（道路中心線）を使っています。</p>
+  </div>
+  <div id="mapbox">
+    <div id="map"></div>
+    <div id="hint"></div>
+    <button id="bSide" title="メニューを隠す／出す">«</button>
+    <div id="nokey"><div><b>GoogleマップのAPIキーを入れてください</b><br>左の「設定」を開いて APIキー を貼り付け、「設定を保存」を押すと地図が表示されます。<br>
+      APIキーでは「Maps JavaScript API」を有効にしておいてください。</div></div>
+  </div>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const CFG_KEY = 'plan_editor_cfg_v1', GKEY = 'sv_editor_gkey', DRAFT_KEY = 'sv_editor_draft_v1', SIDE_KEY = 'sv_editor_hide_side';
+const TILE = (z, x, y) => `https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/${z}/${x}/${y}.pbf`;
+const TZ = 16;                         // 道路の形を取るタイルのズーム（道路中心線が全部入っている）
+let cfg = { owner: 'awrbmzk', repo: 'hakuchizu-navi', token: '' };
+try { Object.assign(cfg, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); } catch (e) {}
+let gkey = ''; try { gkey = localStorage.getItem(GKEY) || ''; } catch (e) {}
+
+let map = null, svs = [], otherFeatures = [], paintStack = [], dirty = false, paintMode = false, loadedSha = null, forceArmed = false;
+const status = (t, c) => { $('status').textContent = t || ''; $('status').className = c || ''; };
+const uid = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const dist = (a, b) => { const R = 6371000, t = Math.PI / 180, dLat = (b[1] - a[1]) * t, dLng = (b[0] - a[0]) * t;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * t) * Math.cos(b[1] * t) * Math.sin(dLng / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+const lineKm = l => { let m = 0; for (let i = 1; i < l.length; i++) m += dist(l[i - 1], l[i]); return m / 1000; };
+const r6 = c => [Math.round(c[0] * 1e6) / 1e6, Math.round(c[1] * 1e6) / 1e6];
+const lineKey = ls => ls.map(l => { const a = l[0], b = l[l.length - 1]; return [a[0].toFixed(5), a[1].toFixed(5), b[0].toFixed(5), b[1].toFixed(5), l.length].join(','); }).join('|');
+const ptool = () => document.querySelector('input[name=ptool]:checked').value;
+
+// ---------- 国土地理院の道路中心線を読む（地図としては表示しない） ----------
+let VT = null, Pbf = null; const tiles = new Map();
+async function libs() { if (!VT) { VT = await import('https://esm.sh/@mapbox/vector-tile@2'); Pbf = (await import('https://esm.sh/pbf@4')).default; } }
+const lon2t = (lng, z) => (lng + 180) / 360 * 2 ** z;
+const lat2t = (lat, z) => { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 2 ** z; };
+function getTile(x, y) {
+  const k = x + '/' + y; if (tiles.has(k)) return tiles.get(k);
+  const p = (async () => {
+    await libs();
+    const r = await fetch(TILE(TZ, x, y)); if (!r.ok) return [];
+    const vt = new VT.VectorTile(new Pbf(await r.arrayBuffer())), L = vt.layers.road, out = [];
+    if (!L) return out;
+    for (let i = 0; i < L.length; i++) {
+      const f = L.feature(i); if (Number(f.properties.ftCode) < 2700) continue;      // 道路縁（ふちの線）は除く
+      const g = f.toGeoJSON(x, y, TZ).geometry;
+      out.push(g.type === 'MultiLineString' ? g.coordinates : [g.coordinates]);
+    }
+    return out;
+  })().catch(() => []);
+  tiles.set(k, p); return p;
+}
+async function roadsNear(ll, radiusM) {      // 点のまわりのタイルの道路
+  const dLat = radiusM / 110540, dLng = radiusM / (111320 * Math.cos(ll[1] * Math.PI / 180));
+  return roadsInBox(ll[0] - dLng, ll[1] - dLat, ll[0] + dLng, ll[1] + dLat);
+}
+async function roadsInBox(w, s, e, n) {
+  const x0 = Math.floor(lon2t(w, TZ)), x1 = Math.floor(lon2t(e, TZ)), y0 = Math.floor(lat2t(n, TZ)), y1 = Math.floor(lat2t(s, TZ));
+  if ((x1 - x0 + 1) * (y1 - y0 + 1) > 100) return null;               // 広すぎ
+  const ps = []; for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) ps.push(getTile(x, y));
+  return (await Promise.all(ps)).flat();
+}
+// 点から線までの距離（m）と、いちばん近い区間の向き
+function segInfo(q, l) {
+  const k = Math.cos(q[1] * Math.PI / 180) * 111320, kl = 110540; let b = Infinity, v = [0, 0];
+  for (let i = 1; i < l.length; i++) {
+    const ax = (l[i - 1][0] - q[0]) * k, ay = (l[i - 1][1] - q[1]) * kl, bx = (l[i][0] - q[0]) * k, by = (l[i][1] - q[1]) * kl, dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    let t = L ? -(ax * dx + ay * dy) / L : 0; t = Math.max(0, Math.min(1, t)); const d = Math.hypot(ax + t * dx, ay + t * dy);
+    if (d < b) { b = d; v = [dx, dy]; }
+  }
+  return { d: b, v };
+}
+const mPerPx = () => 156543.03 * Math.cos(map.getCenter().lat() * Math.PI / 180) / 2 ** map.getZoom();
+async function roadAt(ll, dir) {       // dir: なぞる向き [東, 北]（m）。あれば向きの合う道を選ぶ
+  const tol = Math.max(6, 10 * mPerPx());
+  const roads = await roadsNear(ll, tol * 2); if (!roads) return null;
+  let best = null, bs = Infinity;
+  for (const ls of roads) for (const l of ls) {
+    const r = segInfo(ll, l); if (r.d > tol) continue;
+    let score = r.d;
+    if (dir) { const n1 = Math.hypot(...r.v), n2 = Math.hypot(...dir); const cos = n1 && n2 ? Math.abs((r.v[0] * dir[0] + r.v[1] * dir[1]) / (n1 * n2)) : 1;
+      if (cos < 0.7) continue; score = r.d * (2 - cos); }
+    if (score < bs) { bs = score; best = ls; }
+  }
+  return best;
+}
+
+// ---------- 塗った道の表示 ----------
+function drawSv() {
+  if (!map) return;
+  map.data.forEach(f => map.data.remove(f));
+  map.data.addGeoJson({ type: 'FeatureCollection', features: svs.map(v => ({ type: 'Feature', id: v.id, properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } })) });
+  let m = 0; svs.forEach(v => v.lines.forEach(l => { m += lineKm(l) * 1000; }));
+  $('svInfo').textContent = `塗った道：${svs.length} 区間・約 ${(m / 1000).toFixed(1)} km`;
+  $('bSave').textContent = dirty ? 'GitHubに保存（未保存あり）' : 'GitHubに保存';
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ dirty, svs, other: otherFeatures })); } catch (e) {}
+}
+function addOne(v) { map.data.addGeoJson({ type: 'Feature', id: v.id, properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } }); }
+const painted = () => new Set(svs.map(v => lineKey(v.lines)));
+function nearestPainted(ll) {
+  const tol = Math.max(5, 8 * mPerPx()); let best = null, bd = tol;
+  for (const v of svs) for (const l of v.lines) { const d = segInfo(ll, l).d; if (d < bd) { bd = d; best = v; } }
+  return best;
+}
+
+// ---------- 塗る操作 ----------
+let tracing = false, stroke = [], lastLL = null, rect = null, rectStart = null, busy = false;
+function setPaint(on) {
+  paintMode = on; $('bPaint').classList.toggle('on', on); $('bPaint').textContent = on ? '道を塗る：オン' : '道を塗る：オフ';
+  map.setOptions({ draggable: !on, draggableCursor: on ? 'crosshair' : null, disableDoubleClickZoom: on });
+  $('hint').textContent = { trace: 'ドラッグでなぞった道を塗る', rect: 'ドラッグで四角く囲んだ道を塗る', erase: 'ドラッグで四角く囲んだ塗った道を消す' }[ptool()] + '／オレンジをクリックで消す／ホイール押し込みで移動';
+  $('hint').style.display = on ? 'block' : 'none';
+}
+const llOf = e => [e.latLng.lng(), e.latLng.lat()];
+function initPaintHandlers() {
+  map.addListener('mousedown', (e) => {
+    if (!paintMode || e.domEvent.button !== 0) return;
+    if (ptool() === 'trace') { tracing = true; stroke = []; lastLL = llOf(e); return; }
+    rectStart = e.latLng;
+    rect = new google.maps.Rectangle({ map, bounds: new google.maps.LatLngBounds(e.latLng, e.latLng), clickable: false,
+      strokeColor: ptool() === 'erase' ? '#c01c28' : '#e66100', strokeWeight: 2, fillOpacity: 0.12, fillColor: ptool() === 'erase' ? '#c01c28' : '#e66100' });
+  });
+  map.addListener('mousemove', async (e) => {
+    if (rect) { rect.setBounds(new google.maps.LatLngBounds(
+      { lat: Math.min(rectStart.lat(), e.latLng.lat()), lng: Math.min(rectStart.lng(), e.latLng.lng()) },
+      { lat: Math.max(rectStart.lat(), e.latLng.lat()), lng: Math.max(rectStart.lng(), e.latLng.lng()) })); return; }
+    if (!tracing || busy) return;
+    const ll = llOf(e), k = Math.cos(ll[1] * Math.PI / 180) * 111320;
+    const dir = [(ll[0] - lastLL[0]) * k, (ll[1] - lastLL[1]) * 110540];
+    if (Math.hypot(...dir) < 4 * mPerPx()) return;
+    lastLL = ll; if (map.getZoom() < 15) return;
+    busy = true; const best = await roadAt(ll, dir); busy = false;
+    if (!best || painted().has(lineKey(best))) return;
+    const v = { id: uid(), lines: best.map(l => l.slice()) }; svs.push(v); stroke.push(v); addOne(v); dirty = true;
+  });
+  const up = async () => {
+    if (rect) {
+      const b = rect.getBounds(); rect.setMap(null); rect = null;
+      const sw = b.getSouthWest(), ne = b.getNorthEast();
+      if (Math.abs(ne.lat() - sw.lat()) < 1e-6) return;            // ほぼ動いていない
+      if (ptool() === 'erase') {
+        const inBox = l => l.some(c => c[0] >= sw.lng() && c[0] <= ne.lng() && c[1] >= sw.lat() && c[1] <= ne.lat());
+        const removed = svs.filter(v => v.lines.some(inBox)); if (!removed.length) return;
+        const ids = new Set(removed.map(v => v.id)); svs = svs.filter(v => !ids.has(v.id));
+        paintStack.push({ op: 'delMany', vs: removed }); dirty = true; drawSv(); status(`${removed.length} 区間を消しました。`); return;
+      }
+      if (map.getZoom() < 15) { status('もう少し拡大してから（ズーム16くらい）囲んでください。', 'err'); return; }
+      status('道路を読み込み中…');
+      const roads = await roadsInBox(sw.lng(), sw.lat(), ne.lng(), ne.lat());
+      if (!roads) { status('範囲が広すぎます。もう少し小さく囲んでください。', 'err'); return; }
+      const have = painted(), added = [];
+      const hits = l => l.some((c, i) => (c[0] >= sw.lng() && c[0] <= ne.lng() && c[1] >= sw.lat() && c[1] <= ne.lat()));
+      for (const ls of roads) { if (!ls.some(hits)) continue; const k = lineKey(ls); if (have.has(k)) continue; have.add(k);
+        const v = { id: uid(), lines: ls.map(l => l.slice()) }; svs.push(v); added.push(v); }
+      if (added.length) { paintStack.push({ op: 'addMany', vs: added }); dirty = true; drawSv(); }
+      status(`${added.length} 区間を塗りました。`); return;
+    }
+    if (tracing) { tracing = false; if (stroke.length) { paintStack.push({ op: 'addMany', vs: stroke }); drawSv(); } stroke = []; }
+  };
+  map.addListener('mouseup', up); window.addEventListener('mouseup', up);
+  map.addListener('click', async (e) => {
+    if (!paintMode) return;
+    const ll = llOf(e), hit = nearestPainted(ll);
+    if (hit) { const i = svs.indexOf(hit); svs.splice(i, 1); paintStack.push({ op: 'del', v: hit, i }); dirty = true; drawSv(); return; }
+    if (ptool() !== 'trace') return;
+    if (map.getZoom() < 15) { status('もう少し拡大してから道をクリックしてください。', 'err'); return; }
+    const best = await roadAt(ll); if (!best || painted().has(lineKey(best))) return;
+    const v = { id: uid(), lines: best.map(l => l.slice()) }; svs.push(v); paintStack.push({ op: 'add', v }); dirty = true; drawSv();
+  });
+  // ホイールを押し込んだままドラッグで地図を移動
+  const box = $('map'); let mid = null;
+  box.addEventListener('mousedown', (e) => { if (e.button !== 1) return; e.preventDefault(); mid = { x: e.clientX, y: e.clientY }; }, true);
+  window.addEventListener('mousemove', (e) => { if (!mid) return; if (!(e.buttons & 4)) { mid = null; return; }
+    map.panBy(mid.x - e.clientX, mid.y - e.clientY); mid = { x: e.clientX, y: e.clientY }; });
+  window.addEventListener('mouseup', (e) => { if (e.button === 1) mid = null; });
+  box.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
+}
+$('bPaint').onclick = () => { if (map) setPaint(!paintMode); };
+document.querySelectorAll('input[name=ptool]').forEach(r => r.onchange = () => { if (map) setPaint(true); });
+$('bUndo').onclick = () => {
+  const a = paintStack.pop(); if (!a) return;
+  if (a.op === 'add') svs = svs.filter(v => v.id !== a.v.id);
+  else if (a.op === 'addMany') { const ids = new Set(a.vs.map(v => v.id)); svs = svs.filter(v => !ids.has(v.id)); }
+  else if (a.op === 'delMany') svs = svs.concat(a.vs);
+  else svs.splice(Math.min(a.i, svs.length), 0, a.v);
+  dirty = true; drawSv();
+};
+document.addEventListener('keydown', (e) => {
+  if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); $('bUndo').onclick(); }
+  if (e.key === 'Escape' && paintMode) setPaint(false);
+});
+
+// ---------- GitHub との読み書き（走りたい道エディタと同じ plan.geojson） ----------
+const API = () => `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/plan.geojson`;
+const headers = (raw) => Object.assign({ 'Accept': raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+  cfg.token ? { 'Authorization': 'Bearer ' + cfg.token } : {});
+const b64encode = s => { const b = new TextEncoder().encode(s); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(bin); };
+function setData(g) {
+  const fs = g.features || [];
+  svs = fs.filter(f => f.properties && f.properties.kind === 'sv' && f.geometry).map(f => ({ id: f.properties.id || uid(),
+    lines: f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates] }));
+  otherFeatures = fs.filter(f => !(f.properties && f.properties.kind === 'sv'));      // 走りたい道などはそのまま残す
+}
+async function load(quiet) {
+  if (!quiet) status('読み込み中…');
+  try {
+    const r = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(true), cache: 'no-store' });
+    if (r.status === 404) { svs = []; otherFeatures = []; dirty = false; drawSv(); status('まだ保存されたデータはありません。'); return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    setData(JSON.parse(await r.text())); dirty = false; paintStack = []; drawSv();
+    try { const m = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(false), cache: 'no-store' }); if (m.ok) loadedSha = (await m.json()).sha; } catch (e) {}
+    status(`GitHubから 塗った道 ${svs.length} 区間を読み込みました。`, 'ok');
+  } catch (e) { status('読み込めませんでした：' + e.message, 'err'); }
+}
+let loseArmed = false;
+$('bReload').onclick = () => {
+  if (dirty && !loseArmed) { loseArmed = true; status('保存していない変更があります。もう一度押すと捨てて読み込み直します。', 'err'); setTimeout(() => loseArmed = false, 4000); return; }
+  loseArmed = false; load();
+};
+$('bSave').onclick = async () => {
+  if (!cfg.token) { $('setup').open = true; status('先に「設定」でGitHubのトークンを入れてください。', 'err'); return; }
+  $('bSave').disabled = true; status('保存中…');
+  try {
+    // 保存の直前に最新を読み、走りたい道など自分が触っていない部分は最新のものを使う
+    const cur = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(false), cache: 'no-store' });
+    let sha = null;
+    if (cur.ok) { const j = await cur.json(); sha = j.sha;
+      if (loadedSha && sha !== loadedSha && !forceArmed) {      // 読み込んだあとに別の所（白地図のエディタなど）で保存されている
+        forceArmed = true; setTimeout(() => forceArmed = false, 6000);
+        throw new Error('読み込んだあとに別の所で保存されています。「読み込み直す」で最新にしてから塗り直すのが安全です（このまま上書きするなら、もう一度「GitHubに保存」）');
+      }
+      const latest = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(true), cache: 'no-store' });
+      if (latest.ok) { const g = JSON.parse(await latest.text()); otherFeatures = (g.features || []).filter(f => !(f.properties && f.properties.kind === 'sv')); } }
+    const data = { type: 'FeatureCollection', features: otherFeatures.concat(svs.map(v => ({ type: 'Feature', properties: { kind: 'sv', id: v.id },
+      geometry: { type: 'MultiLineString', coordinates: v.lines.map(l => l.map(r6)) } }))) };
+    const body = { message: `塗った道 ${svs.length}区間 を更新（Googleマップから）`, content: b64encode(JSON.stringify(data)), branch: 'main' };
+    if (sha) body.sha = sha;
+    const r = await fetch(API(), { method: 'PUT', headers: Object.assign({ 'Content-Type': 'application/json' }, headers(false)), body: JSON.stringify(body) });
+    if (r.status === 401 || r.status === 403) throw new Error('トークンが正しくないか、書き込み権限がありません（' + r.status + '）');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    loadedSha = (await r.json()).content.sha; forceArmed = false;
+    dirty = false; drawSv(); status(`保存しました（塗った道 ${svs.length} 区間）。1〜2分でスマホに反映されます。`, 'ok');
+  } catch (e) { status('保存できませんでした：' + e.message, 'err'); }
+  $('bSave').disabled = false;
+};
+window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- 設定・メニュー ----------
+$('gOwner').value = cfg.owner; $('gRepo').value = cfg.repo;
+$('gToken').value = cfg.token ? '••••••••（保存済み）' : ''; $('gKey').value = gkey ? '••••••••（保存済み）' : '';
+['gToken', 'gKey'].forEach(id => $(id).onfocus = () => { if ($(id).value.startsWith('••')) $(id).value = ''; });
+$('bSaveCfg').onclick = () => {
+  cfg.owner = $('gOwner').value.trim(); cfg.repo = $('gRepo').value.trim();
+  const t = $('gToken').value.trim(); if (t && !t.startsWith('••')) cfg.token = t;
+  const k = $('gKey').value.trim(); const keyChanged = k && !k.startsWith('••') && k !== gkey; if (keyChanged) gkey = k;
+  try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); localStorage.setItem(GKEY, gkey); } catch (e) {}
+  $('gToken').value = cfg.token ? '••••••••（保存済み）' : ''; $('gKey').value = gkey ? '••••••••（保存済み）' : '';
+  status('設定を保存しました。', 'ok');
+  if (keyChanged) { if (map) location.reload(); else loadGoogle(); }
+};
+function setSide(hide) { document.body.classList.toggle('hide-side', hide); $('bSide').textContent = hide ? '☰' : '«'; try { localStorage.setItem(SIDE_KEY, hide ? '1' : '0'); } catch (e) {}
+  if (map) google.maps.event.trigger(map, 'resize'); }
+$('bSide').onclick = () => setSide(!document.body.classList.contains('hide-side'));
+try { setSide(localStorage.getItem(SIDE_KEY) === '1'); } catch (e) {}
+$('bEditor').onclick = () => { if (!map) return; const c = map.getCenter();
+  window.open(`plan_editor.html#${c.lat().toFixed(6)},${c.lng().toFixed(6)},${(map.getZoom() - 1).toFixed(1)}`, 'hakuchizu_editor'); };
+
+// ---------- Googleマップの読み込み ----------
+function startView() {
+  const m = location.hash.slice(1).split(',').map(Number);
+  return m.length === 3 && m.every(isFinite) ? { center: { lat: m[0], lng: m[1] }, zoom: Math.round(m[2]) } : { center: { lat: 36.412, lng: 139.342 }, zoom: 15 };
+}
+window.__svInit = () => {
+  $('nokey').style.display = 'none';
+  const v = startView();
+  map = new google.maps.Map($('map'), { center: v.center, zoom: v.zoom, mapTypeId: 'roadmap', gestureHandling: 'greedy', clickableIcons: false,
+    streetViewControl: true, fullscreenControl: false, mapTypeControl: true });
+  new google.maps.StreetViewCoverageLayer().setMap(map);
+  map.data.setStyle({ strokeColor: '#e66100', strokeWeight: 5, strokeOpacity: 0.85, clickable: false });
+  initPaintHandlers();
+  let draft = null; try { draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) {}
+  if (draft && draft.dirty) { svs = draft.svs || []; otherFeatures = draft.other || []; dirty = true; drawSv(); status('前回保存していなかった変更を復元しました。'); }
+  else load(true);
+  map.addListener('idle', () => { const c = map.getCenter(); history.replaceState(null, '', `#${c.lat().toFixed(6)},${c.lng().toFixed(6)},${map.getZoom()}`); });
+};
+function loadGoogle() {
+  if (!gkey) { $('nokey').style.display = 'flex'; $('setup').open = true; return; }
+  window.gm_authFailure = () => { $('nokey').style.display = 'flex'; $('nokey').querySelector('div').innerHTML = '<b>APIキーが使えませんでした</b><br>キーが正しいか、「Maps JavaScript API」が有効か、リファラー制限に awrbmzk.github.io が入っているか確認してください。'; };
+  const s = document.createElement('script');
+  s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(gkey)}&callback=__svInit&language=ja&region=JP&loading=async`;
+  s.async = true; document.head.appendChild(s);
+}
+loadGoogle();
+}
+</script>
+</body>
+</html>

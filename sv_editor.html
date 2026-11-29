@@ -94,7 +94,7 @@ let cfg = { owner: 'awrbmzk', repo: 'hakuchizu-navi', token: '' };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); } catch (e) {}
 let gkey = ''; try { gkey = localStorage.getItem(GKEY) || ''; } catch (e) {}
 
-let map = null, svs = [], otherFeatures = [], paintStack = [], dirty = false, paintMode = false, loadedSha = null, forceArmed = false;
+let map = null, svs = [], otherFeatures = [], paintStack = [], dirty = false, paintMode = false, loadedSha = null, forceArmed = false, shrinkArmed = false;
 const status = (t, c) => { $('status').textContent = t || ''; $('status').className = c || ''; };
 const uid = () => 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const dist = (a, b) => { const R = 6371000, t = Math.PI / 180, dLat = (b[1] - a[1]) * t, dLng = (b[0] - a[0]) * t;
@@ -446,7 +446,10 @@ $('bSave').onclick = async () => {
         throw new Error('読み込んだあとに別の所で保存されています。「読み込み直す」で最新にしてから塗り直すのが安全です（このまま上書きするなら、もう一度「GitHubに保存」）');
       }
       const latest = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(true), cache: 'no-store' });
-      if (latest.ok) { const g = JSON.parse(await latest.text()); otherFeatures = (g.features || []).filter(f => !(f.properties && f.properties.kind === 'sv')); } }
+      if (latest.ok) { const g = JSON.parse(await latest.text()); otherFeatures = (g.features || []).filter(f => !(f.properties && f.properties.kind === 'sv'));
+        const before = (g.features || []).length - otherFeatures.length;
+        if (before >= 20 && svs.length < before * 0.5 && !shrinkArmed) { shrinkArmed = true; setTimeout(() => shrinkArmed = false, 8000);
+          throw new Error(`保存済みの塗った道は ${before} 区間ありますが、今は ${svs.length} 区間です。このまま保存すると減ります。本当に保存するなら、もう一度「GitHubに保存」を押してください（間違いなら「読み込み直す」）`); } } }
     const data = { type: 'FeatureCollection', features: otherFeatures.concat(svs.map(v => ({ type: 'Feature', properties: { kind: 'sv', id: v.id },
       geometry: { type: 'MultiLineString', coordinates: v.lines.map(l => l.map(r6)) } }))) };
     const body = { message: `塗った道 ${svs.length}区間 を更新（Googleマップから）`, content: b64encode(JSON.stringify(data)), branch: 'main' };
@@ -454,7 +457,7 @@ $('bSave').onclick = async () => {
     const r = await fetch(API(), { method: 'PUT', headers: Object.assign({ 'Content-Type': 'application/json' }, headers(false)), body: JSON.stringify(body) });
     if (r.status === 401 || r.status === 403) throw new Error('トークンが正しくないか、書き込み権限がありません（' + r.status + '）');
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    loadedSha = (await r.json()).content.sha; forceArmed = false;
+    loadedSha = (await r.json()).content.sha; forceArmed = false; shrinkArmed = false;
     dirty = false; drawSv(); status(`保存しました（塗った道 ${svs.length} 区間）。1〜2分でスマホに反映されます。`, 'ok');
   } catch (e) { status('保存できませんでした：' + e.message, 'err'); }
   $('bSave').disabled = false;

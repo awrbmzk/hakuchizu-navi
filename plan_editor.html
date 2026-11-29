@@ -132,7 +132,7 @@ let svs = [];            // ストリートビューありとして塗った区�
 let paintMode = false, paintStack = [];
 let sel = null;          // 選択中の道の id
 let editing = null;      // 編集中の道（コピー）
-let dirty = false, fileSha = null;
+let dirty = false, fileSha = null, shrinkArmed = false;
 
 const status = (t, cls) => { $('status').textContent = t || ''; $('status').className = cls || ''; };
 const dist = (a, b) => { const R = 6371000, t = Math.PI / 180, dLat = (b[1] - a[1]) * t, dLng = (b[0] - a[0]) * t;
@@ -574,6 +574,14 @@ $('bSave').onclick = async () => {
     // 最新の sha を取り直す（ほかの所で更新されていても上書きできるように）
     const cur = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(), cache: 'no-store' });
     fileSha = cur.ok ? (await cur.json()).sha : null;
+    // 保存済みより塗った道が大きく減る保存は、もう一度押したときだけ行う（誤って全部消してしまうのを防ぐ）
+    if (fileSha && !shrinkArmed) {
+      const raw = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: Object.assign(headers(), { 'Accept': 'application/vnd.github.raw+json' }), cache: 'no-store' });
+      if (raw.ok) { const g = JSON.parse(await raw.text()); const before = (g.features || []).filter(f => f.properties && f.properties.kind === 'sv').length;
+        if (before >= 20 && svs.length < before * 0.5) { shrinkArmed = true; setTimeout(() => shrinkArmed = false, 8000);
+          throw new Error(`保存済みの塗った道は ${before} 区間ありますが、今は ${svs.length} 区間です。このまま保存すると減ります。本当に保存するなら、もう一度「GitHubに保存」を押してください（間違いなら「読み込み直す」）`); } }
+    }
+    shrinkArmed = false;
     const body = { message: `走りたい道 ${plans.length}本・塗った道 ${svs.length}区間 を更新`, content: b64encode(JSON.stringify(toGeoJSON())), branch: 'main' };
     if (fileSha) body.sha = fileSha;
     const r = await fetch(API(), { method: 'PUT', headers: Object.assign({ 'Content-Type': 'application/json' }, headers()), body: JSON.stringify(body) });
@@ -642,6 +650,7 @@ const hashView = (() => { const m = location.hash.slice(1).split(',').map(Number
 map.on('load', async () => {
   applyLayers();
   let draft = null; try { draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) {}
+  if (draft && draft.dirty && !(draft.data && (draft.data.features || []).length)) draft = null;   // 空の下書きは使わない（保存済みのデータを読む）
   if (draft && draft.dirty) { setData(draft.data); dirty = true; drawPlans(); renderList(); status('前回保存していなかった変更を復元しました。'); }
   else { renderList(); const ok = await loadFromGitHub(true); if (!ok && !cfg.token) { $('setup').open = true; status('はじめに「GitHubの設定」でトークンを入れてください（入れなくても描くことはできます）。'); } }
   drawSv();

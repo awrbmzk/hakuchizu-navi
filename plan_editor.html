@@ -43,6 +43,8 @@
   body.hide-side #side { display: none; }
   #bSide { position: absolute; left: 10px; top: 10px; z-index: 6; width: 40px; height: 40px; border-radius: 8px; border: 1px solid #999;
     background: #fff; font-size: 20px; line-height: 1; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+  #bGmap { position: absolute; left: 58px; top: 10px; z-index: 6; height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #999;
+    background: #fff; font-size: 14px; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.2); }
   #hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: rgba(26,95,180,.92); color: #fff;
     padding: 6px 14px; border-radius: 16px; font-size: 13px; z-index: 5; display: none; pointer-events: none; }
   details summary { cursor: pointer; font-size: 14px; font-weight: bold; color: #444; margin-top: 14px; }
@@ -108,7 +110,7 @@
     </details>
     <p class="note">出典：国土地理院ベクトルタイル。道路に沿った線は OpenStreetMap のデータを使う OSRM で計算しています。</p>
   </div>
-  <div id="map"><button id="bSide" title="メニューを隠す／出す">☰</button><div id="hint">クリックで点を追加</div><div id="rect"></div></div>
+  <div id="map"><button id="bSide" title="メニューを隠す／出す">☰</button><button id="bGmap" title="この場所をGoogleマップで開く（別のタブ）">G</button><div id="hint">クリックで点を追加</div><div id="rect"></div></div>
 </div>
 
 <script>
@@ -536,6 +538,14 @@ try { setSide(localStorage.getItem(SIDE_KEY) === '1'); } catch (e) { setSide(fal
   window.addEventListener('mouseup', (e) => { if (e.button === 1 && mid) { mid = null; map.getCanvas().style.cursor = paintMode ? 'pointer' : (editing ? 'crosshair' : ''); } });
   cv.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
 }
+
+// ---------- この場所をGoogleマップで開く（別のタブ。Googleマップ側でストリートビューの青線を表示して見比べる） ----------
+$('bGmap').textContent = 'Googleマップで開く';
+$('bGmap').onclick = () => {
+  const c = map.getCenter(), z = Math.min(21, Math.round(map.getZoom() + 1));   // MapLibre と Google ではズームの数え方が1違う
+  const url = `https://www.google.com/maps/@?api=1&map_action=map&center=${c.lat.toFixed(6)},${c.lng.toFixed(6)}&zoom=${z}&basemap=roadmap`;
+  window.open(url, 'hakuchizu_gmap');
+};
 
 // ---------- 起動 ----------
 map.on('load', async () => {

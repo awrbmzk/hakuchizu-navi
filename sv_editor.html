@@ -47,6 +47,7 @@
     <div class="row"><label><input type="checkbox" id="oDash" checked> 破線の道（徒歩道・庭園路・石段）</label></div>
     <div class="row"><label><input type="checkbox" id="oSv" checked> ストリートビューの青線</label></div>
     <div class="row" style="flex-wrap:nowrap">Googleマップの濃さ <input id="oFade" type="range" min="0" max="100" value="35" style="flex:1"> <span id="oFadeV" class="note"></span></div>
+    <div class="row" style="flex-wrap:nowrap">青線の太さ <input id="oSvW" type="range" min="0" max="4" step="0.5" value="1.5" style="flex:1"> <span id="oSvWV" class="note"></span></div>
 
     <h2>塗る</h2>
     <div class="row"><button id="bPaint">道を塗る：オフ</button><button id="bUndo">1つ戻す</button></div>
@@ -511,6 +512,16 @@ function applyFade() {
   ] });
 }
 $('oFade').oninput = applyFade;
+const SVW_KEY = 'sv_editor_svw';
+try { const w = localStorage.getItem(SVW_KEY); if (w !== null) $('oSvW').value = w; } catch (e) {}
+const svwStyle = document.createElement('style'); document.head.appendChild(svwStyle);
+function applySvW() {
+  const w = Number($('oSvW').value); $('oSvWV').textContent = w ? '+' + w : '標準';
+  try { localStorage.setItem(SVW_KEY, String(w)); } catch (e) {}
+  const c = '#3a8de8';
+  svwStyle.textContent = w ? `img[src*="svv"]{filter:drop-shadow(${w}px 0 0 ${c}) drop-shadow(-${w}px 0 0 ${c}) drop-shadow(0 ${w}px 0 ${c}) drop-shadow(0 -${w}px 0 ${c})}` : '';
+}
+$('oSvW').oninput = applySvW; applySvW();
 $('oSv').onchange = () => { if (svCov) svCov.setMap($('oSv').checked ? map : null); };
 $('oRoads').onchange = () => { roadLayer = makeRoadLayer(); refreshOverlay(); };
 $('oDash').onchange = () => { try { localStorage.setItem('sv_editor_dash', $('oDash').checked ? '1' : '0'); } catch (e) {} roadLayer = makeRoadLayer(); refreshOverlay(); };

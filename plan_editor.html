@@ -126,6 +126,7 @@ const GSI_ADDR = q => 'https://msearch.gsi.go.jp/address-search/AddressSearch?q=
 
 let cfg = { owner: 'awrbmzk', repo: 'hakuchizu-navi', token: '' };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); } catch (e) {}
+let wants = [];          // 「青線を見ながら塗る」で塗った走りたい道（このエディタでは表示だけ。保存時は最新のものを使う）
 let plans = [];          // { id, name, color, snap, waypoints, coords, km }
 const SV_COLOR = '#2a7de1';
 let svs = [];            // ストリートビューありとして塗った区間 { id, lines: [[[lng,lat],...], ...] }
@@ -147,6 +148,7 @@ const map = new maplibregl.Map({ container: 'map', center: [139.342, 36.412], zo
       gsi: { type: 'vector', tiles: ['https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/{z}/{x}/{y}.pbf'], minzoom: 4, maxzoom: 16 },
       plans: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       sv: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+      want: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       edit: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       brush: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       lasso: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
@@ -170,6 +172,7 @@ const map = new maplibregl.Map({ container: 'map', center: [139.342, 36.412], zo
       { id: 'pref', type: 'line', source: 'gsi', 'source-layer': 'boundary', filter: ['==', ['to-number', ['get', 'ftCode']], 1211], paint: { 'line-color': '#000', 'line-width': 4, 'line-dasharray': [7, 2, 1, 2] } },
       { id: 'muni', type: 'line', source: 'gsi', 'source-layer': 'boundary', filter: ['==', ['to-number', ['get', 'ftCode']], 1212], paint: { 'line-color': '#000', 'line-width': 3, 'line-dasharray': [6, 2, 1, 2, 1, 2] } },
       { id: 'sv', type: 'line', source: 'sv', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2a7de1', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 16, 7], 'line-opacity': 0.75 } },
+      { id: 'want', type: 'line', source: 'want', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#9141ac', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.5, 16, 9], 'line-opacity': 0.75 } },
       { id: 'plans-case', type: 'line', source: 'plans', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#fff', 'line-width': ['case', ['get', 'sel'], 12, 9] } },
       { id: 'plans', type: 'line', source: 'plans', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'sel'], 8, 6], 'line-opacity': 0.85 } },
       { id: 'lasso-fill', type: 'fill', source: 'lasso', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.12 } },
@@ -194,13 +197,16 @@ function toGeoJSON() {
   return { type: 'FeatureCollection', features: plans.map(p => ({ type: 'Feature',
     properties: { kind: 'plan', id: p.id, name: p.name, color: p.color, snap: p.snap, waypoints: p.waypoints, km: Math.round(p.km * 100) / 100 },
     geometry: { type: 'LineString', coordinates: p.coords.map(r6) } }))
-    .concat(svs.map(v => ({ type: 'Feature', properties: { kind: 'sv', id: v.id }, geometry: { type: 'MultiLineString', coordinates: v.lines.map(l => l.map(r6)) } }))) };
+    .concat(svs.map(v => ({ type: 'Feature', properties: { kind: 'sv', id: v.id }, geometry: { type: 'MultiLineString', coordinates: v.lines.map(l => l.map(r6)) } })))
+    .concat(wants) };
 }
 function svFromGeoJSON(g) {
   return (g.features || []).filter(f => f.properties && f.properties.kind === 'sv' && f.geometry).map(f => ({ id: f.properties.id || uid(),
     lines: f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates] }));
 }
-function setData(g) { plans = fromGeoJSON(g); svs = svFromGeoJSON(g); }
+const wantsOf = g => (g.features || []).filter(f => f.properties && f.properties.kind === 'want' && f.geometry);
+function setData(g) { plans = fromGeoJSON(g); svs = svFromGeoJSON(g); wants = wantsOf(g); drawWants(); }
+function drawWants() { const s = map && map.getSource && map.getSource('want'); if (s) s.setData({ type: 'FeatureCollection', features: wants }); }
 function drawSv() {
   const s = map.getSource('sv'); if (!s) return;
   s.setData({ type: 'FeatureCollection', features: svs.map(v => ({ type: 'Feature', properties: { id: v.id }, geometry: { type: 'MultiLineString', coordinates: v.lines } })) });
@@ -208,7 +214,7 @@ function drawSv() {
   $('svInfo').textContent = `塗った道：${svs.length} 区間・約 ${(m / 1000).toFixed(1)} km`;
 }
 function fromGeoJSON(g) {
-  return (g.features || []).filter(f => f.geometry && f.geometry.type === 'LineString' && !(f.properties && f.properties.kind === 'sv')).map(f => {
+  return (g.features || []).filter(f => f.geometry && f.geometry.type === 'LineString' && !(f.properties && (f.properties.kind === 'sv' || f.properties.kind === 'want'))).map(f => {
     const pr = f.properties || {};
     return { id: pr.id || uid(), name: pr.name || '名前なし', color: pr.color || COLORS[0], snap: pr.snap !== false,
       waypoints: Array.isArray(pr.waypoints) && pr.waypoints.length ? pr.waypoints : [f.geometry.coordinates[0], f.geometry.coordinates[f.geometry.coordinates.length - 1]],
@@ -574,10 +580,12 @@ $('bSave').onclick = async () => {
     const cur = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(), cache: 'no-store' });
     fileSha = cur.ok ? (await cur.json()).sha : null;
     // 保存済みより塗った道が大きく減る保存は、もう一度押したときだけ行う（誤って全部消してしまうのを防ぐ）
-    if (fileSha && !shrinkArmed) {
+    if (fileSha) {
       const raw = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: Object.assign(headers(), { 'Accept': 'application/vnd.github.raw+json' }), cache: 'no-store' });
-      if (raw.ok) { const g = JSON.parse(await raw.text()); const before = (g.features || []).filter(f => f.properties && f.properties.kind === 'sv').length;
-        if (before >= 20 && svs.length < before * 0.5) { shrinkArmed = true; setTimeout(() => shrinkArmed = false, 8000);
+      if (!raw.ok) throw new Error('保存済みのデータを確認できませんでした（HTTP ' + raw.status + '）');
+      { const g = JSON.parse(await raw.text()); wants = wantsOf(g); drawWants();     // 塗った走りたい道は「青線を見ながら塗る」側の最新を使う
+        const before = (g.features || []).filter(f => f.properties && f.properties.kind === 'sv').length;
+        if (!shrinkArmed && before >= 20 && svs.length < before * 0.5) { shrinkArmed = true; setTimeout(() => shrinkArmed = false, 8000);
           throw new Error(`保存済みの塗った道は ${before} 区間ありますが、今は ${svs.length} 区間です。このまま保存すると減ります。本当に保存するなら、もう一度「GitHubに保存」を押してください（間違いなら「読み込み直す」）`); } }
     }
     shrinkArmed = false;

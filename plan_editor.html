@@ -236,7 +236,8 @@ function renderList() {
   }
   drawSv();
   $('bSave').textContent = dirty ? 'GitHubに保存（未保存あり）' : 'GitHubに保存';
-  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ dirty, data: toGeoJSON() })); } catch (e) {}
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ dirty, data: toGeoJSON() })); }
+  catch (e) { try { localStorage.removeItem(DRAFT_KEY); } catch (e2) {} }   // 容量不足で書けないときは、古い下書きを残さない
 }
 function fitCoords(c) { const b = new maplibregl.LngLatBounds(); c.forEach(x => b.extend(x)); map.fitBounds(b, { padding: 60, maxZoom: 15, duration: 600 }); }
 function selectPlan(id, fit) { sel = id; drawPlans(); renderList(); const p = plans.find(x => x.id === id); if (p && fit) fitCoords(p.coords); }

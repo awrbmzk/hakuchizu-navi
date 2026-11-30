@@ -227,8 +227,18 @@ function drawSv() {
   $('svInfo').textContent = `塗った道（ストリートビューあり）：${allOf('sv').length} 区間・約 ${km(allOf('sv'))} km`;
   $('wantInfo').textContent = `走りたい道（塗った分）：${allOf('want').length} 区間・約 ${km(allOf('want'))} km`;
   $('bSave').textContent = dirty ? 'GitHubに保存（未保存あり）' : 'GitHubに保存';
-  try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ dirty, svs: allOf('sv'), wants: allOf('want'), other: otherFeatures })); } catch (e) {}
+  saveDraft();
 }
+// ---------- 下書き（IndexedDB に保存。localStorage は容量が足りず、古い下書きが残ってしまうことがあった） ----------
+const draftDB = () => new Promise((res, rej) => { const r = indexedDB.open('sv_editor', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const idbPut = async (k, v) => { const db = await draftDB(); await new Promise((res, rej) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
+const idbGet = async (k) => { try { const db = await draftDB(); return await new Promise(res => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; } };
+let draftTimer = null, draftWarned = false;
+function saveDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(async () => {
+  try { await idbPut('draft', { dirty, svs: allOf('sv'), wants: allOf('want'), other: otherFeatures, sha: loadedSha, t: Date.now() }); }
+  catch (e) { if (!draftWarned) { draftWarned = true; status('下書きを保存できませんでした。こまめに「GitHubに保存」してください。', 'err'); } }
+}, 400); }
 let addTimer = null;
 function addOne(v) { clearTimeout(addTimer); addTimer = setTimeout(refreshOverlay, 120); }
 const painted = () => new Set(svs.map(v => lineKey(v.lines)));
@@ -565,9 +575,19 @@ window.__svInit = () => {
   applyFade();
   overlay = new deck.GoogleMapsOverlay({ layers: [] }); overlay.setMap(map); refreshOverlay();
   initPaintHandlers();
-  let draft = null; try { draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) {}
-  if (draft && draft.dirty) { svs = draft.svs || []; sideArr = draft.wants || []; target = 'sv'; otherFeatures = (draft.other || []).filter(isOther); dirty = true; drawSv(); status('前回保存していなかった変更を復元しました。'); }
-  else load(true);
+  (async () => {
+    // 古い場所（localStorage）の下書きは使わない。未保存だったものは控えとして IndexedDB に移して、localStorage からは消す
+    try { const old = localStorage.getItem(DRAFT_KEY);
+      if (old) { try { if (JSON.parse(old).dirty) await idbPut('legacy_draft_' + Date.now(), old); } catch (e) {} localStorage.removeItem(DRAFT_KEY); } } catch (e) {}
+    const draft = await idbGet('draft');
+    if (!(draft && draft.dirty)) { load(true); return; }
+    svs = draft.svs || []; sideArr = draft.wants || []; target = 'sv'; otherFeatures = (draft.other || []).filter(isOther); dirty = true;
+    loadedSha = draft.sha || 'unknown';            // 下書きの元になった版。GitHubがそのあと更新されていれば、保存時に止める
+    drawSv(); status('前回保存していなかった変更を復元しました。');
+    try { const m = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(false), cache: 'no-store' });
+      if (m.ok && (await m.json()).sha !== loadedSha)
+        status('前回保存していなかった変更を復元しましたが、そのあとGitHubに別の保存があります。この下書きは古いかもしれません。「読み込み直す」を2回押すとGitHubの最新になります。', 'err'); } catch (e) {}
+  })();
   map.addListener('idle', () => { const c = map.getCenter(); history.replaceState(null, '', `#${c.lat().toFixed(6)},${c.lng().toFixed(6)},${map.getZoom()}`); });
 };
 function loadGoogle() {

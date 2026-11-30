@@ -487,6 +487,11 @@ $('bSave').onclick = async () => {
     if (cur.ok) { const j = await cur.json(); sha = j.sha;
       if (loadedSha && sha !== loadedSha && !forceArmed) {      // 読み込んだあとに別の所（白地図のエディタなど）で保存されている
         forceArmed = true; setTimeout(() => forceArmed = false, 6000);
+        if (loadedSha === 'unknown') {
+          const lg = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(true), cache: 'no-store' });
+          const gg = lg.ok ? JSON.parse(await lg.text()) : { features: [] }, n = k => (gg.features || []).filter(f => f.properties && f.properties.kind === k).length;
+          throw new Error(`この下書きがGitHubの最新を元にしているか確認できません。GitHub：塗った道 ${n('sv')}・走りたい道 ${n('want')} 区間／この画面：塗った道 ${allOf('sv').length}・走りたい道 ${allOf('want').length} 区間。この画面の方が新しいなら、もう一度「GitHubに保存」を押してください（違うなら「読み込み直す」）`);
+        }
         throw new Error('読み込んだあとに別の所で保存されています。「読み込み直す」で最新にしてから塗り直すのが安全です（このまま上書きするなら、もう一度「GitHubに保存」）');
       }
       const latest = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(true), cache: 'no-store' });
@@ -578,14 +583,18 @@ window.__svInit = () => {
   (async () => {
     // 古い場所（localStorage）の下書きは使わない。未保存だったものは控えとして IndexedDB に移して、localStorage からは消す
     try { const old = localStorage.getItem(DRAFT_KEY);
-      if (old) { try { if (JSON.parse(old).dirty) await idbPut('legacy_draft_' + Date.now(), old); } catch (e) {} localStorage.removeItem(DRAFT_KEY); } } catch (e) {}
+      if (old) { try { const o = JSON.parse(old);
+          if (o.dirty) { await idbPut('legacy_draft_' + Date.now(), old);
+            const cur = await idbGet('draft');                 // 新しい場所に未保存の下書きがなければ、古い場所の未保存分を引き継ぐ
+            if (!(cur && cur.dirty)) await idbPut('draft', Object.assign(o, { sha: 'unknown', t: Date.now() })); } } catch (e) {}
+        localStorage.removeItem(DRAFT_KEY); } } catch (e) {}
     const draft = await idbGet('draft');
     if (!(draft && draft.dirty)) { load(true); return; }
     svs = draft.svs || []; sideArr = draft.wants || []; target = 'sv'; otherFeatures = (draft.other || []).filter(isOther); dirty = true;
     loadedSha = draft.sha || 'unknown';            // 下書きの元になった版。GitHubがそのあと更新されていれば、保存時に止める
     drawSv(); status('前回保存していなかった変更を復元しました。');
     try { const m = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(false), cache: 'no-store' });
-      if (m.ok && (await m.json()).sha !== loadedSha)
+      if (m.ok && loadedSha !== 'unknown' && (await m.json()).sha !== loadedSha)
         status('前回保存していなかった変更を復元しましたが、そのあとGitHubに別の保存があります。この下書きは古いかもしれません。「読み込み直す」を2回押すとGitHubの最新になります。', 'err'); } catch (e) {}
   })();
   map.addListener('idle', () => { const c = map.getCenter(); history.replaceState(null, '', `#${c.lat().toFixed(6)},${c.lng().toFixed(6)},${map.getZoom()}`); });

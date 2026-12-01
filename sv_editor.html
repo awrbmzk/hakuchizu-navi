@@ -486,19 +486,20 @@ $('bSave').onclick = async () => {
     let sha = null;
     if (cur.ok) { const j = await cur.json(); sha = j.sha;
       if (loadedSha && sha !== loadedSha && !forceArmed) {      // 読み込んだあとに別の所（白地図のエディタなど）で保存されている
-        forceArmed = true; setTimeout(() => forceArmed = false, 6000);
         if (loadedSha === 'unknown') {
           const lg = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(true), cache: 'no-store' });
           const gg = lg.ok ? JSON.parse(await lg.text()) : { features: [] }, n = k => (gg.features || []).filter(f => f.properties && f.properties.kind === k).length;
+          forceArmed = true; setTimeout(() => forceArmed = false, 60000);      // 確認の読み込みに時間がかかるので、表示してから1分間有効
           throw new Error(`この下書きがGitHubの最新を元にしているか確認できません。GitHub：塗った道 ${n('sv')}・走りたい道 ${n('want')} 区間／この画面：塗った道 ${allOf('sv').length}・走りたい道 ${allOf('want').length} 区間。この画面の方が新しいなら、もう一度「GitHubに保存」を押してください（違うなら「読み込み直す」）`);
         }
+        forceArmed = true; setTimeout(() => forceArmed = false, 60000);
         throw new Error('読み込んだあとに別の所で保存されています。「読み込み直す」で最新にしてから塗り直すのが安全です（このまま上書きするなら、もう一度「GitHubに保存」）');
       }
       const latest = await fetch(API() + '?ref=main&t=' + Date.now(), { headers: headers(true), cache: 'no-store' });
       if (latest.ok) { const g = JSON.parse(await latest.text()); otherFeatures = (g.features || []).filter(isOther);
         const cnt = k => (g.features || []).filter(f => f.properties && f.properties.kind === k).length;
         const shrunk = ['sv', 'want'].map(k => [k, cnt(k), allOf(k).length]).find(([k, b, n]) => b >= 20 && n < b * 0.5);
-        if (shrunk && !shrinkArmed) { shrinkArmed = true; setTimeout(() => shrinkArmed = false, 8000);
+        if (shrunk && !shrinkArmed) { shrinkArmed = true; setTimeout(() => shrinkArmed = false, 60000);
           const [k, before, now] = shrunk;
           throw new Error(`保存済みの${k === 'sv' ? '塗った道' : '走りたい道（塗った分）'}は ${before} 区間ありますが、今は ${now} 区間です。このまま保存すると減ります。本当に保存するなら、もう一度「GitHubに保存」を押してください（間違いなら「読み込み直す」）`); } } }
     const feat = (k, v) => ({ type: 'Feature', properties: k === 'want' ? { kind: 'want', id: v.id, color: WANT_COLOR } : { kind: 'sv', id: v.id },

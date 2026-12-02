@@ -609,7 +609,7 @@ async function valhallaRoute(a, b) {
   if (!j.trip) throw new Error(j.error || 'NoRoute');
   const leg = j.trip.legs[0], coords = decode6(leg.shape);
   const steps = leg.maneuvers.map(m => { const [type, modifier] = VTYPE[m.type] || ['continue', 'straight'];
-    return { maneuver: { type, modifier, location: coords[m.begin_shape_index], exit: m.roundabout_exit_count }, name: (m.street_names || [])[0] || '', ref: '', distance: m.length * 1000, geometry: { type: 'LineString', coordinates: coords.slice(m.begin_shape_index, m.end_shape_index + 1) } }; });
+    return { maneuver: { type, modifier, location: coords[m.begin_shape_index], exit: m.roundabout_exit_count }, name: (m.street_names || []).find(n => !/^[\d/]+$/.test(n)) || ((m.street_names || [])[0] ? (m.street_names[0]) : ''), ref: '', distance: m.length * 1000, geometry: { type: 'LineString', coordinates: coords.slice(m.begin_shape_index, m.end_shape_index + 1) } }; });
   return { geometry: { type: 'LineString', coordinates: coords }, distance: j.trip.summary.length * 1000, duration: j.trip.summary.time, legs: [{ steps }] };
 }
 

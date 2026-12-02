@@ -7,6 +7,10 @@
 <script src="https://unpkg.com/deck.gl@9.1.15/dist.min.js"></script>
 <style>
   * { box-sizing: border-box; }
+  #muniList { max-height: 300px; overflow-y: auto; border: 1px solid #ddd; border-radius: 6px; margin-top: 6px; }
+  #muniList div { padding: 5px 8px; border-bottom: 1px solid #eee; cursor: pointer; font-size: 13px; }
+  #muniList div:hover { background: #f4f4f4; }
+  #muniList div.sel { background: #fff3c4; font-weight: bold; }
   html, body { margin: 0; height: 100%; font-family: "Yu Gothic", "Meiryo", "Hiragino Sans", sans-serif; color: #222; }
   #wrap { display: flex; height: 100%; }
   #side { width: 320px; flex: none; overflow-y: auto; border-right: 1px solid #ccc; background: #fafafa; padding: 12px 14px; }
@@ -65,6 +69,15 @@
     <div class="note">道の上を太いブラシで<b>なぞって離す</b>と、なぞった道がまとめてオレンジで塗られます（横道は塗られません）。自由に囲んでまとめて塗ることもできます。オレンジの道をクリックすると消えます。塗るモード中の地図の移動は<b>ホイールを押し込んだままドラッグ</b>。ズーム16以上で使ってください。</div>
     <div class="row"><span id="svInfo" class="note"></span></div>
     <div class="row"><span id="wantInfo" class="note"></span></div>
+
+    <h2>市町村の塗っていない道</h2>
+    <div class="row"><select id="muSel" style="flex:1"><option>読み込み中…</option></select><button id="muGo">調べる</button></div>
+    <div class="row">並べ方：<select id="muSort"><option value="len">長い順</option><option value="near">今の画面から近い順</option><option value="short">短い順</option></select>
+      <label><input type="checkbox" id="muSmall"> 50m未満も出す</label></div>
+    <div class="row"><button id="muPrev">◀ 前</button><button id="muNext">次 ▶</button><button id="muClear">表示を消す</button></div>
+    <div id="muInfo" class="note"></div>
+    <div id="muniList"></div>
+    <div class="note">つながっている塗っていない道を1まとまりにして並べます。行をクリックするとそこへズームします（黄色がそのまとまり）。初回は道路データの読み込みに時間がかかります（市の大きさによって1〜数分）。</div>
 
     <h2>保存</h2>
     <div class="row"><button class="main" id="bSave">GitHubに保存</button><button id="bReload">読み込み直す</button></div>
@@ -256,6 +269,116 @@ async function updateGaps() {
   gapData = { type: 'FeatureCollection', features: feats }; refreshOverlay();
   $('gapInfo').textContent = feats.length ? `この画面の塗っていない道：${feats.length} 区間・約 ${(meters / 1000).toFixed(1)} km` : 'この画面の道は全部どちらかの色で塗ってあります';
 }
+// ---------- 市町村ごとの塗っていない道 ----------
+const BOUNDARY_URL = 'https://raw.githubusercontent.com/smartnews-smri/japan-topography/main/data/municipality/geojson/s0010/N03-21_10_210101.json';
+const munis = {}; let mu = null, muSelIdx = -1, muRun = 0, muTimer = null;   // mu: { name, clusters: [...] }
+async function loadMunis() {
+  try { const g = await (await fetch(BOUNDARY_URL)).json();
+    for (const f of g.features) { const p = f.properties; if (!p.N03_004) continue; const name = (p.N03_003 || '') + p.N03_004;
+      const polys = f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates : [f.geometry.coordinates]; (munis[name] = munis[name] || []).push(...polys); }
+    const sel = $('muSel'); sel.innerHTML = ''; let last = null; try { last = localStorage.getItem('sv_editor_muni'); } catch (e) {}
+    Object.keys(munis).forEach(n => { const o = document.createElement('option'); o.textContent = n; if (n === last || (!last && n.endsWith('桐生市'))) o.selected = true; sel.appendChild(o); });
+  } catch (e) { $('muSel').innerHTML = '<option>市町村の境界を読み込めませんでした</option>'; }
+}
+function inPolys(pt, polys) {          // 点が市町村の中か（穴も考える）
+  let inside = false;
+  for (const poly of polys) poly.forEach((ring, ri) => { let c = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const a = ring[i], b = ring[j];
+      if ((a[1] > pt[1]) !== (b[1] > pt[1]) && pt[0] < (b[0] - a[0]) * (pt[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; }
+    if (c) inside = ri === 0 ? !inside : !inside; });
+  return inside;
+}
+const t2lon = (x, z) => x / 2 ** z * 360 - 180;
+const t2lat = (y, z) => { const n = Math.PI - 2 * Math.PI * y / 2 ** z; return 180 / Math.PI * Math.atan(Math.sinh(n)); };
+function paintedGrid(w, s, e, n) {     // 範囲内の塗った道（両方の色）を 3m 升目の集合に
+  const m = 0.0005, grid = new Set();
+  for (const v of allOf('sv').concat(allOf('want'))) { const bb = bboxOf(v);
+    if (bb[2] < w - m || bb[0] > e + m || bb[3] < s - m || bb[1] > n + m) continue;
+    for (const l of v.lines) eachSample(l, 2, (x, y) => grid.add(Math.floor(x / GCELL) * 4e6 + Math.floor(y / GCELL))); }
+  return grid;
+}
+function isPainted(ls, grid) {
+  let tot = 0, hit = 0;
+  for (const l of ls) eachSample(l, 3, (x, y) => { tot++; const cx = Math.floor(x / GCELL), cy = Math.floor(y / GCELL);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (grid.has((cx + dx) * 4e6 + cy + dy)) { hit++; return; } });
+  return !tot || hit / tot >= 0.6;
+}
+async function muScan(keepSel) {
+  const name = $('muSel').value, polys = munis[name]; if (!polys) return;
+  try { localStorage.setItem('sv_editor_muni', name); } catch (e) {}
+  const run = ++muRun;
+  let w = 180, s = 90, e = -180, n = -90; polys.forEach(p => p[0].forEach(c => { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); }));
+  const x0 = Math.floor(lon2t(w, TZ)), x1 = Math.floor(lon2t(e, TZ)), y0 = Math.floor(lat2t(n, TZ)), y1 = Math.floor(lat2t(s, TZ));
+  const list = [];                     // 市町村にかかっているタイルだけ
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+    const tw = t2lon(x, TZ), te = t2lon(x + 1, TZ), tn = t2lat(y, TZ), ts = t2lat(y + 1, TZ); let hit = false;
+    for (let i = 0; i <= 2 && !hit; i++) for (let j = 0; j <= 2 && !hit; j++) if (inPolys([tw + (te - tw) * i / 2, tn + (ts - tn) * j / 2], polys)) hit = true;
+    if (!hit) hit = polys.some(p => p[0].some(c => c[0] >= tw && c[0] <= te && c[1] >= ts && c[1] <= tn));
+    if (hit) list.push([x, y]);
+  }
+  $('muGo').textContent = '中止'; let done = 0;
+  const q = list.slice(), workers = Array.from({ length: 8 }, async () => { while (q.length && run === muRun) { const [x, y] = q.shift(); await getTile(x, y); done++;
+    if (done % 20 === 0) $('muInfo').textContent = `${name}：道路データを読み込み中… ${done} / ${list.length}`; } });
+  await Promise.all(workers);
+  if (run !== muRun) return;
+  $('muInfo').textContent = `${name}：塗っていない道を探しています…`; await new Promise(r => setTimeout(r, 30));
+  const grid = paintedGrid(w, s, e, n), pieces = [];
+  for (const [x, y] of list) { const roads = await getTile(x, y);
+    for (const ls of roads) {
+      if (!$('oDash').checked && ls.ftCode >= 2711 && ls.ftCode < 2800) continue;
+      if (!inPolys(ls[0][Math.floor(ls[0].length / 2)], polys)) continue;
+      if (isPainted(ls, grid)) continue;
+      let len = 0; ls.forEach(l => { for (let i = 1; i < l.length; i++) len += dist(l[i - 1], l[i]); });
+      pieces.push({ ls, len });
+    } }
+  if (run !== muRun) return;
+  // つながっている道をまとめる（5m 升目を共有したら同じまとまり）
+  const par = pieces.map((_, i) => i), find = i => { while (par[i] !== i) i = par[i] = par[par[i]]; return i; }, owner = new Map();
+  pieces.forEach((p, i) => p.ls.forEach(l => eachSample(l, 4, (x, y) => { const k = Math.floor(x / 5) * 4e6 + Math.floor(y / 5);
+    const o = owner.get(k); if (o == null) owner.set(k, i); else { const a = find(o), b = find(i); if (a !== b) par[a] = b; } })));
+  const groups = new Map();
+  pieces.forEach((p, i) => { const r = find(i); let g = groups.get(r); if (!g) groups.set(r, g = { lines: [], len: 0, n: 0, bb: [180, 90, -180, -90] });
+    g.n++; g.len += p.len; p.ls.forEach(l => { g.lines.push(l); l.forEach(c => { g.bb[0] = Math.min(g.bb[0], c[0]); g.bb[1] = Math.min(g.bb[1], c[1]); g.bb[2] = Math.max(g.bb[2], c[0]); g.bb[3] = Math.max(g.bb[3], c[1]); }); }); });
+  const prevC = keepSel && mu && mu.view[muSelIdx] ? mu.view[muSelIdx].c : null;
+  mu = { name, all: [...groups.values()].map(g => Object.assign(g, { c: [(g.bb[0] + g.bb[2]) / 2, (g.bb[1] + g.bb[3]) / 2] })), view: [] };
+  $('muGo').textContent = '調べる';
+  muRender(prevC);
+}
+function muRender(prevC) {
+  if (!mu) return;
+  const c = map.getCenter(), here = [c.lng(), c.lat()], sort = $('muSort').value;
+  let v = mu.all.filter(g => $('muSmall').checked || g.len >= 50);
+  v.forEach(g => g.d = dist(here, g.c));
+  v.sort(sort === 'near' ? (a, b) => a.d - b.d : sort === 'short' ? (a, b) => a.len - b.len : (a, b) => b.len - a.len);
+  mu.view = v;
+  const total = mu.all.reduce((t, g) => t + g.len, 0);
+  $('muInfo').textContent = `${mu.name}：塗っていない道 約 ${(total / 1000).toFixed(1)} km（${mu.all.length} まとまり${$('muSmall').checked ? '' : '・50m未満は一覧から省略'}）`;
+  const dirName = (a, b) => { const dx = (b[0] - a[0]) * Math.cos(a[1] * Math.PI / 180), dy = b[1] - a[1], k = Math.round((Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 / 45) % 8;
+    return ['北', '北東', '東', '南東', '南', '南西', '西', '北西'][k]; };
+  const box = $('muniList'); box.innerHTML = '';
+  v.slice(0, 500).forEach((g, i) => { const d = document.createElement('div');
+    d.textContent = `${i + 1}. 約 ${g.len >= 1000 ? (g.len / 1000).toFixed(1) + ' km' : Math.round(g.len) + ' m'}（${g.n}区間）・画面の中心から${dirName(here, g.c)} ${(g.d / 1000).toFixed(1)} km`;
+    d.onclick = () => muSelect(i); box.appendChild(d); });
+  if (v.length > 500) { const d = document.createElement('div'); d.textContent = `…ほか ${v.length - 500} まとまり`; d.style.cursor = 'default'; box.appendChild(d); }
+  muSelIdx = -1;
+  if (prevC) { let bi = -1, bd = 1e9; v.forEach((g, i) => { const dd = dist(prevC, g.c); if (dd < bd) { bd = dd; bi = i; } }); if (bi >= 0 && bd < 300) muSelIdx = bi; }
+  muHighlight(); refreshOverlay();
+}
+function muHighlight() { [...$('muniList').children].forEach((d, i) => d.classList.toggle('sel', i === muSelIdx)); const el = $('muniList').children[muSelIdx]; if (el) el.scrollIntoView({ block: 'nearest' }); }
+function muSelect(i) {
+  if (!mu || !mu.view[i]) return; muSelIdx = i; muHighlight(); refreshOverlay();
+  const g = mu.view[i], b = new google.maps.LatLngBounds({ lat: g.bb[1], lng: g.bb[0] }, { lat: g.bb[3], lng: g.bb[2] });
+  map.fitBounds(b, 80);
+  google.maps.event.addListenerOnce(map, 'idle', () => { if (map.getZoom() > 18) map.setZoom(18); });
+}
+function muLayers() {
+  if (!mu) return [];
+  const sel = mu.view[muSelIdx];
+  return [
+    sel ? new deck.PathLayer({ id: 'mu-sel', data: sel.lines, getPath: d => d, widthUnits: 'pixels', getWidth: 16, getColor: [255, 200, 0, 200], capRounded: true, jointRounded: true }) : null,
+    new deck.PathLayer({ id: 'mu-all', data: mu.view.flatMap(g => g.lines), getPath: d => d, widthUnits: 'pixels', getWidth: 4, getColor: [208, 28, 28, 230], capRounded: true, jointRounded: true })
+  ].filter(Boolean);
+}
 function wantLayer() {
   return new deck.GeoJsonLayer({ id: 'want', data: { type: 'FeatureCollection', features: allOf('want').map(v => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } })) },
     stroked: true, filled: false, lineWidthUnits: 'pixels', getLineWidth: 11, getLineColor: [145, 65, 172, 210], lineCapRounded: true, lineJointRounded: true, pickable: false });
@@ -264,7 +387,7 @@ function svLayer() {
   return new deck.GeoJsonLayer({ id: 'painted', data: { type: 'FeatureCollection', features: allOf('sv').map(v => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } })) },
     stroked: true, filled: false, lineWidthUnits: 'pixels', getLineWidth: 6, getLineColor: [230, 97, 0, 215], lineCapRounded: true, lineJointRounded: true, pickable: false });
 }
-function refreshOverlay() { if (!overlay) return; if (!roadLayer) roadLayer = makeRoadLayer(); overlay.setProps({ layers: [roadLayer, gapLayer(), wantLayer(), svLayer()] }); }
+function refreshOverlay() { if (!overlay) return; if (!roadLayer) roadLayer = makeRoadLayer(); overlay.setProps({ layers: [roadLayer, ...muLayers(), gapLayer(), wantLayer(), svLayer()] }); }
 function drawSv() {
   if (!map) return;
   refreshOverlay();
@@ -272,7 +395,7 @@ function drawSv() {
   $('svInfo').textContent = `塗った道（ストリートビューあり）：${allOf('sv').length} 区間・約 ${km(allOf('sv'))} km`;
   $('wantInfo').textContent = `走りたい道（塗った分）：${allOf('want').length} 区間・約 ${km(allOf('want'))} km`;
   $('bSave').textContent = dirty ? 'GitHubに保存（未保存あり）' : 'GitHubに保存';
-  saveDraft(); scheduleGaps(600);
+  saveDraft(); scheduleGaps(600); if (mu) { clearTimeout(muTimer); muTimer = setTimeout(() => muScan(true), 1500); }
 }
 // ---------- 下書き（IndexedDB に保存。localStorage は容量が足りず、古い下書きが残ってしまうことがあった） ----------
 const draftDB = () => new Promise((res, rej) => { const r = indexedDB.open('sv_editor', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv');
@@ -617,6 +740,13 @@ $('oSv').onchange = () => { if (svCov) svCov.setMap($('oSv').checked ? map : nul
 $('oRoads').onchange = () => { roadLayer = makeRoadLayer(); refreshOverlay(); };
 $('oDash').onchange = () => { try { localStorage.setItem('sv_editor_dash', $('oDash').checked ? '1' : '0'); } catch (e) {} roadLayer = makeRoadLayer(); refreshOverlay(); scheduleGaps(0); };
 try { $('oGap').checked = localStorage.getItem('sv_editor_gap') === '1'; } catch (e) {}
+loadMunis();
+$('muGo').onclick = () => { if ($('muGo').textContent === '中止') { muRun++; $('muGo').textContent = '調べる'; $('muInfo').textContent = '中止しました'; return; } if (map) muScan(false); };
+$('muSort').onchange = () => muRender(mu && mu.view[muSelIdx] ? mu.view[muSelIdx].c : null);
+$('muSmall').onchange = $('muSort').onchange;
+$('muNext').onclick = () => { if (mu && mu.view.length) muSelect(Math.min(mu.view.length - 1, muSelIdx + 1)); };
+$('muPrev').onclick = () => { if (mu && mu.view.length) muSelect(Math.max(0, muSelIdx - 1)); };
+$('muClear').onclick = () => { muRun++; mu = null; muSelIdx = -1; $('muniList').innerHTML = ''; $('muInfo').textContent = ''; $('muGo').textContent = '調べる'; refreshOverlay(); };
 $('oGap').onchange = () => { try { localStorage.setItem('sv_editor_gap', $('oGap').checked ? '1' : '0'); } catch (e) {}
   if ($('oGap').checked) scheduleGaps(0); else { gapRun++; $('gapInfo').textContent = ''; refreshOverlay(); } };
 try { const v = localStorage.getItem('sv_editor_dash'); if (v !== null) $('oDash').checked = v === '1'; } catch (e) {}

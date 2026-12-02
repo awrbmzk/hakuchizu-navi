@@ -46,6 +46,8 @@
     <div class="row"><label><input type="checkbox" id="oRoads" checked> 白地図の道路・市町村界を重ねる</label></div>
     <div class="row"><label><input type="checkbox" id="oDash" checked> 破線の道（徒歩道・庭園路・石段）</label></div>
     <div class="row"><label><input type="checkbox" id="oSv" checked> ストリートビューの青線</label></div>
+    <div class="row"><label><input type="checkbox" id="oGap"> <span style="color:#d01c1c;font-weight:bold">どっちの色でも塗っていない道</span>を赤で表示</label></div>
+    <div class="row"><span id="gapInfo" class="note"></span></div>
     <div class="row" style="flex-wrap:nowrap">Googleマップの濃さ <input id="oFade" type="range" min="0" max="100" value="35" style="flex:1"> <span id="oFadeV" class="note"></span></div>
     <div class="row" style="flex-wrap:nowrap">青線の太さ <input id="oSvW" type="range" min="0" max="4" step="0.5" value="1.5" style="flex:1"> <span id="oSvWV" class="note"></span></div>
 
@@ -211,6 +213,47 @@ function makeRoadLayer() {
     updateTriggers: { getLineColor: $('oDash').checked ? 1 : 2 }
   });
 }
+// ---------- どっちの色でも塗っていない道 ----------
+let gapData = { type: 'FeatureCollection', features: [] }, gapTimer = null, gapRun = 0;
+const GK = Math.cos(36.4 * Math.PI / 180) * 111320, GKL = 110540, GCELL = 3;
+const bboxCache = new WeakMap();
+function bboxOf(v) { let b = bboxCache.get(v); if (b) return b; b = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const l of v.lines) for (const c of l) { if (c[0] < b[0]) b[0] = c[0]; if (c[1] < b[1]) b[1] = c[1]; if (c[0] > b[2]) b[2] = c[0]; if (c[1] > b[3]) b[3] = c[1]; }
+  bboxCache.set(v, b); return b; }
+function eachSample(l, step, fn) {           // 線の上を step m おきにたどる（メートル座標で返す）
+  for (let i = 1; i < l.length; i++) { const ax = l[i - 1][0] * GK, ay = l[i - 1][1] * GKL, bx = l[i][0] * GK, by = l[i][1] * GKL;
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+    for (let j = i === 1 ? 0 : 1; j <= n; j++) fn(ax + (bx - ax) * j / n, ay + (by - ay) * j / n); } }
+function gapLayer() {
+  return new deck.GeoJsonLayer({ id: 'gaps', data: gapData, visible: $('oGap').checked, stroked: true, filled: false, lineWidthUnits: 'pixels', getLineWidth: 5,
+    getLineColor: [208, 28, 28, 230], lineCapRounded: true, lineJointRounded: true, pickable: false });
+}
+function scheduleGaps(ms) { clearTimeout(gapTimer); if ($('oGap').checked) gapTimer = setTimeout(updateGaps, ms == null ? 500 : ms); }
+async function updateGaps() {
+  if (!map || !$('oGap').checked) return;
+  const run = ++gapRun;
+  if (map.getZoom() < 15) { gapData = { type: 'FeatureCollection', features: [] }; refreshOverlay(); $('gapInfo').textContent = 'ズーム15以上で表示します（地図を拡大してください）'; return; }
+  const b = map.getBounds(); if (!b) return; const ne = b.getNorthEast(), sw = b.getSouthWest();
+  const roads = await roadsInBox(sw.lng(), sw.lat(), ne.lng(), ne.lat());
+  if (run !== gapRun) return;
+  if (!roads) { $('gapInfo').textContent = '範囲が広すぎます。もう少し拡大してください'; return; }
+  // 画面の近くにある塗った道（両方の色）を、3m の升目に入れる
+  const m = 0.0005, grid = new Set(), key = (x, y) => Math.floor(x / GCELL) + ',' + Math.floor(y / GCELL);
+  for (const v of allOf('sv').concat(allOf('want'))) { const bb = bboxOf(v);
+    if (bb[2] < sw.lng() - m || bb[0] > ne.lng() + m || bb[3] < sw.lat() - m || bb[1] > ne.lat() + m) continue;
+    for (const l of v.lines) eachSample(l, 2, (x, y) => grid.add(key(x, y))); }
+  const near = (x, y) => { const cx = Math.floor(x / GCELL), cy = Math.floor(y / GCELL);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (grid.has((cx + dx) + ',' + (cy + dy))) return true; return false; };
+  const feats = []; let meters = 0;
+  for (const ls of roads) {
+    let tot = 0, hit = 0, len = 0;
+    for (const l of ls) { eachSample(l, 3, (x, y) => { tot++; if (near(x, y)) hit++; }); for (let i = 1; i < l.length; i++) len += dist(l[i - 1], l[i]); }
+    if (!tot || hit / tot >= 0.6) continue;                         // だいたい塗ってあれば塗った扱い
+    feats.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: ls } }); meters += len;
+  }
+  gapData = { type: 'FeatureCollection', features: feats }; refreshOverlay();
+  $('gapInfo').textContent = feats.length ? `この画面の塗っていない道：${feats.length} 区間・約 ${(meters / 1000).toFixed(1)} km` : 'この画面の道は全部どちらかの色で塗ってあります';
+}
 function wantLayer() {
   return new deck.GeoJsonLayer({ id: 'want', data: { type: 'FeatureCollection', features: allOf('want').map(v => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } })) },
     stroked: true, filled: false, lineWidthUnits: 'pixels', getLineWidth: 11, getLineColor: [145, 65, 172, 210], lineCapRounded: true, lineJointRounded: true, pickable: false });
@@ -219,7 +262,7 @@ function svLayer() {
   return new deck.GeoJsonLayer({ id: 'painted', data: { type: 'FeatureCollection', features: allOf('sv').map(v => ({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: v.lines } })) },
     stroked: true, filled: false, lineWidthUnits: 'pixels', getLineWidth: 6, getLineColor: [230, 97, 0, 215], lineCapRounded: true, lineJointRounded: true, pickable: false });
 }
-function refreshOverlay() { if (!overlay) return; if (!roadLayer) roadLayer = makeRoadLayer(); overlay.setProps({ layers: [roadLayer, wantLayer(), svLayer()] }); }
+function refreshOverlay() { if (!overlay) return; if (!roadLayer) roadLayer = makeRoadLayer(); overlay.setProps({ layers: [roadLayer, gapLayer(), wantLayer(), svLayer()] }); }
 function drawSv() {
   if (!map) return;
   refreshOverlay();
@@ -227,7 +270,7 @@ function drawSv() {
   $('svInfo').textContent = `塗った道（ストリートビューあり）：${allOf('sv').length} 区間・約 ${km(allOf('sv'))} km`;
   $('wantInfo').textContent = `走りたい道（塗った分）：${allOf('want').length} 区間・約 ${km(allOf('want'))} km`;
   $('bSave').textContent = dirty ? 'GitHubに保存（未保存あり）' : 'GitHubに保存';
-  saveDraft();
+  saveDraft(); scheduleGaps(600);
 }
 // ---------- 下書き（IndexedDB に保存。localStorage は容量が足りず、古い下書きが残ってしまうことがあった） ----------
 const draftDB = () => new Promise((res, rej) => { const r = indexedDB.open('sv_editor', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv');
@@ -570,7 +613,10 @@ function applySvW() {
 $('oSvW').oninput = applySvW; applySvW();
 $('oSv').onchange = () => { if (svCov) svCov.setMap($('oSv').checked ? map : null); };
 $('oRoads').onchange = () => { roadLayer = makeRoadLayer(); refreshOverlay(); };
-$('oDash').onchange = () => { try { localStorage.setItem('sv_editor_dash', $('oDash').checked ? '1' : '0'); } catch (e) {} roadLayer = makeRoadLayer(); refreshOverlay(); };
+$('oDash').onchange = () => { try { localStorage.setItem('sv_editor_dash', $('oDash').checked ? '1' : '0'); } catch (e) {} roadLayer = makeRoadLayer(); refreshOverlay(); scheduleGaps(0); };
+try { $('oGap').checked = localStorage.getItem('sv_editor_gap') === '1'; } catch (e) {}
+$('oGap').onchange = () => { try { localStorage.setItem('sv_editor_gap', $('oGap').checked ? '1' : '0'); } catch (e) {}
+  if ($('oGap').checked) scheduleGaps(0); else { gapRun++; $('gapInfo').textContent = ''; refreshOverlay(); } };
 try { const v = localStorage.getItem('sv_editor_dash'); if (v !== null) $('oDash').checked = v === '1'; } catch (e) {}
 window.__svInit = () => {
   $('nokey').style.display = 'none';
@@ -598,7 +644,7 @@ window.__svInit = () => {
       if (m.ok && loadedSha !== 'unknown' && (await m.json()).sha !== loadedSha)
         status('前回保存していなかった変更を復元しましたが、そのあとGitHubに別の保存があります。この下書きは古いかもしれません。「読み込み直す」を2回押すとGitHubの最新になります。', 'err'); } catch (e) {}
   })();
-  map.addListener('idle', () => { const c = map.getCenter(); history.replaceState(null, '', `#${c.lat().toFixed(6)},${c.lng().toFixed(6)},${map.getZoom()}`); });
+  map.addListener('idle', () => { scheduleGaps(300); const c = map.getCenter(); history.replaceState(null, '', `#${c.lat().toFixed(6)},${c.lng().toFixed(6)},${map.getZoom()}`); });
 };
 function loadGoogle() {
   if (!gkey) { $('nokey').style.display = 'flex'; $('setup').open = true; return; }
